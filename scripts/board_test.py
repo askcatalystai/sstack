@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 import tempfile
+import os
 import subprocess
 import json
 
@@ -154,14 +155,30 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(result(f)[2][0]['column'], 'done')
 
     def test_train_landed_closed_pr_counts_as_merged(self):
-        sha, head, other = 'a' * 40, 'b' * 40, 'c' * 40
+        def git(cwd, *args):
+            return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True,
+                                  env={**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+                                       'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}).stdout.strip()
         with tempfile.TemporaryDirectory() as tmp:
-            landed = Path(tmp, '.git', 'sid-gate', 'train', 'landed')
+            origin, clone, linked = Path(tmp, 'origin.git'), Path(tmp, 'clone'), Path(tmp, 'linked')
+            git(tmp, 'init', '-q', '--bare', '-b', 'main', str(origin))
+            git(tmp, 'clone', '-q', str(origin), str(clone))
+            git(clone, 'commit', '-q', '--allow-empty', '-m', 'landed (#7)')
+            on_main = git(clone, 'rev-parse', 'HEAD')
+            git(clone, 'push', '-q', 'origin', 'HEAD:main')
+            git(clone, 'remote', 'set-head', 'origin', 'main')
+            git(clone, 'commit', '-q', '--allow-empty', '-m', 'local only')
+            local_only = git(clone, 'rev-parse', 'HEAD')
+            git(clone, 'worktree', 'add', '-q', '--detach', str(linked), 'HEAD')
+            head, other = 'b' * 40, 'c' * 40
+            landed = clone / '.git' / 'sid-gate' / 'train' / 'landed'
             landed.mkdir(parents=True)
-            for n in (7, 10, 11, 12):
-                (landed / f'{n}.json').write_text(json.dumps({'oid': sha if n != 12 else other, 'head': head}))
+            records = {7: on_main, 10: on_main, 11: on_main, 12: local_only}
+            for n, oid in records.items():
+                (landed / f'{n}.json').write_text(json.dumps({'oid': oid, 'head': head,
+                                                              'date': '2026-11-29T10:00:00+05:30'}))
             (landed / '9.json').write_text('not json')
-            listed = [pr(number=7, state='CLOSED', headRefOid=head, closedAt='2026-11-29T23:27:27Z'),
+            listed = [pr(number=7, state='CLOSED', headRefOid=head, closedAt='2026-12-01T00:00:00Z'),
                       pr(number=8, state='CLOSED', headRefOid=head),
                       pr(number=9, state='CLOSED', headRefOid=head),
                       pr(number=10, state='OPEN', headRefOid=head),
@@ -173,19 +190,12 @@ class BoardTests(unittest.TestCase):
                 if args[:2] == ('gh', 'api'):
                     return '[]'
                 return ''
-            def git(args, **kw):
-                done = subprocess.CompletedProcess(args, 1, '', '')
-                if args[1:3] == ['rev-parse', '--path-format=absolute']:
-                    done.returncode, done.stdout = 0, str(Path(tmp, '.git'))
-                if args[1:3] == ['merge-base', '--is-ancestor']:
-                    done.returncode = 0 if args[3] == sha else 1
-                return done
-            with patch.object(board, 'command', side_effect=command), \
-                    patch.object(board.subprocess, 'run', side_effect=git):
-                repo = board.gather_github(tmp, dict(nameWithOwner='owner/repo'), [])
+            with patch.object(board, 'command', side_effect=command):
+                repo = board.gather_github(str(linked), dict(nameWithOwner='owner/repo'), [])
         states = {p['number']: (p['state'], (p.get('mergeCommit') or {}).get('oid')) for p in repo['prs']}
-        self.assertEqual(states, {7: ('MERGED', sha), 8: ('CLOSED', None), 9: ('CLOSED', None),
+        self.assertEqual(states, {7: ('MERGED', on_main), 8: ('CLOSED', None), 9: ('CLOSED', None),
                                   10: ('OPEN', None), 11: ('CLOSED', None), 12: ('CLOSED', None)})
+        self.assertEqual(repo['prs'][0]['mergedAt'], '2026-11-29T10:00:00+05:30')
         f = facts(card(status='deployment', tags=['pr-7']), ts=[])
         f['repos']['/repo'] = {**repo, 'prs': [p for p in repo['prs'] if p['number'] == 7]}
         self.assertEqual(result(f)[2][0]['column'], 'done')

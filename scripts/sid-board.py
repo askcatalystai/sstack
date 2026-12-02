@@ -296,11 +296,11 @@ def train_landings(path):
         try:
             data = json.loads(record.read_text())
             number = int(record.stem)
-            sha, head = data.get('oid'), data.get('head')
+            sha, head, date = data.get('oid'), data.get('head'), data.get('date')
         except (OSError, ValueError, AttributeError):
             continue
         if all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{40}', v) for v in (sha, head)):
-            landed[number] = (sha, head)
+            landed[number] = (sha, head, date if isinstance(date, str) else None)
     return landed
 
 
@@ -324,11 +324,11 @@ def gather_github(path, info, cards):
     # them as CLOSED. Its per-PR landing records name the commit that landed.
     landed = train_landings(path)
     for pr in prs:
-        sha, head = landed.get(pr['number'], (None, None))
+        sha, head, date = landed.get(pr['number'], (None, None, None))
         if (pr['state'] == 'CLOSED' and sha and head == pr.get('headRefOid') and
                 git_quiet(path, 'merge-base', '--is-ancestor', sha, 'origin/HEAD') is not None):
             pr.update(state='MERGED', mergeCommit={'oid': sha},
-                      mergedAt=pr.get('mergedAt') or pr.get('closedAt'))
+                      mergedAt=pr.get('mergedAt') or date or pr.get('closedAt'))
     def deployments():
         deploys = json.loads(command('gh', 'api', f'repos/{name}/deployments?per_page=20', cwd=path))
         repo['no_deploy'] = not deploys
