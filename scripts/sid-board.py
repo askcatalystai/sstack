@@ -68,9 +68,8 @@ def choose_pr(card, prs):
     matches = [p for p in prs if f"pr-{p['number']}" in card.get('tags', []) or
                token(card['key'], ' '.join(p.get(k, '') or '' for k in ('title', 'headRefName'))) or
                body_declares(card['key'], p.get('body') or '')]
-    opens = [p for p in matches if p['state'] == 'OPEN']
-    return (min(opens, key=lambda p: p['number'])
-            if opens else max(matches, key=lambda p: p.get('updatedAt', ''), default=None))
+    return max(matches, key=lambda p: (p.get('updatedAt') or p.get('createdAt') or '',
+                                       p['state'] == 'OPEN', -p['number']), default=None)
 
 
 def reconcile(facts, previous, now):
@@ -87,11 +86,14 @@ def reconcile(facts, previous, now):
     running_roots = {root(t) for t in threads or [] if t.get('run') == 'running'}
     for card in facts.get('cards', []):
         key = card['key']
+        old_tags = card.get('tags', [])
+        tags = [x for x in old_tags if x not in RETIRED_TAGS]
         if card['status'] in ('done', 'backlog') or card.get('human'):
+            if tags != old_tags:
+                actions.append({'kind': 'update', 'key': key, 'fields': {'tags': ', '.join(tags)}})
             continue
         rec = state.setdefault(key, {})
-        old_tags = card.get('tags', [])
-        tags = [x for x in old_tags if x != 'stale' and x not in RETIRED_TAGS]
+        tags = [x for x in tags if x != 'stale']
         status = card['status']
         repo = facts.get('repos', {}).get(card.get('repo'), {})
         prs = repo.get('prs')
@@ -158,9 +160,10 @@ def reconcile(facts, previous, now):
                 rec.update(fingerprint=fingerprint, changed=now)
             rec.setdefault('changed', now)
             tags = [x for x in tags if not x.startswith('idle ')]
+            waiting_for_merge = status == 'review' and pr and pr['state'] == 'OPEN'
             if ((status in ('doing', 'review') or
-                    status == 'deployment' and pr and pr['state'] != 'MERGED') and not running and
-                    now - rec['changed'] >= 1200):
+                    status == 'deployment' and pr and pr['state'] != 'MERGED') and
+                    not waiting_for_merge and not running and now - rec['changed'] >= 1200):
                 what = 'idle ' + age(stamp(rec['changed']), now)
                 tags.append(what)
                 if owner:
@@ -271,7 +274,7 @@ def gather_threads():
     return result
 
 
-PR_FIELDS = 'number,state,title,body,headRefName,headRefOid,mergedAt,mergeCommit,closedAt,updatedAt'
+PR_FIELDS = 'number,state,title,body,headRefName,headRefOid,mergedAt,mergeCommit,closedAt,createdAt,updatedAt'
 
 
 def gather_github(path, info, cards):
@@ -453,7 +456,8 @@ def apply_actions(actions, facts, previous, state, stalled, transport=None, save
         if action['kind'] == 'stuck':
             card = next((c for c in facts.get('cards', []) if c['key'] == action['key']), None)
             if (not card or card.get('human') or card['status'] in ('done', 'backlog') or
-                    not any(item['thread'] == action['thread'] for item in stalled) or
+                    not any(item['thread'] == action['thread'] and action['key'] in item['cards']
+                            for item in stalled) or
                     state['_nudges'].get(action['thread'], {}).get('count', 0) < 3):
                 continue
         if (action['kind'] == 'update' and 'status' in action['fields'] and

@@ -95,7 +95,7 @@ class BoardTests(unittest.TestCase):
 
     def test_idle_without_pr_and_closed_pr(self):
         for status in ('doing', 'review', 'deployment', 'todo'):
-            for ps in ([], [pr(state='CLOSED')], [pr()]):
+            for ps in ([], [pr(state='CLOSED')]):
                 with self.subTest(status=status, prs=ps):
                     f = facts(card(status=status), ts=[thread(run='completed'),
                         thread(id='root', parent=None, title='owner', run='completed')])
@@ -106,8 +106,7 @@ class BoardTests(unittest.TestCase):
                     f = apply(f, a)
                     self.assertFalse(result(f, state, NOW+1199)[2][0]['now'].startswith('idle '))
                     a, _, rows, stalled = result(f, state, NOW+1200)
-                    expected = (bool(ps) and ps[0]['state'] == 'OPEN' or
-                                status in ('doing', 'review') or status == 'deployment' and bool(ps))
+                    expected = status in ('doing', 'review') or status == 'deployment' and bool(ps)
                     self.assertEqual(rows[0]['now'].startswith('idle '), expected)
                     if expected and not ps:
                         self.assertIn('no PR', stalled[0]['reason'])
@@ -207,6 +206,17 @@ class BoardTests(unittest.TestCase):
         f['repos']['/repo']['prs'] = [pr(number=1, state='CLOSED', updatedAt='a'), pr(number=2, state='CLOSED', updatedAt='b')]
         self.assertEqual(result(f)[2][0]['pr'], 2)
 
+    def test_newer_merged_pr_supersedes_open_pr(self):
+        f = facts(card(status='review', tags=['pr-8']), ts=[])
+        f['repos']['/repo']['prs'] = [
+            pr(),
+            pr(number=9, state='MERGED', updatedAt='2030-01-02T00:00:00+00:00',
+               mergeCommit={'oid': 'abc'}),
+        ]
+        actions, _, rows, _ = result(f)
+        self.assertEqual(rows[0]['pr'], 9)
+        self.assertEqual(apply(f, actions)['cards'][0]['status'], 'deployment')
+
     def test_multiple_explicit_pr_links_survive_until_live(self):
         f = facts(card(tags=['pr-8', 'pr-9']), ts=[])
         f['repos']['/repo']['prs'] = [pr(title='other'), pr(number=9, title='other')]
@@ -265,14 +275,30 @@ class BoardTests(unittest.TestCase):
         a, *_ = result(f, s)
         self.assertNotIn('needs-you', apply(f, a)['cards'][0]['tags'])
 
-    def idle(self):
-        f = facts(card(status='review'), ts=[thread(id='root', parent=None, run='completed', prs=[['owner/repo', 8]])])
+    def idle(self, prs=()):
+        f = facts(card(status='review'), ts=[
+            thread(id='root', parent=None, run='completed', prs=[['owner/repo', 8]]),
+            thread(run='completed'),
+        ])
+        f['repos']['/repo']['prs'] = list(prs)
         a, s, *_ = result(f)
         f = apply(f, a)
         # Establish stable board and worker facts, then wait twenty minutes.
         a, s, *_ = result(f, s)
         f = apply(f, a)
         return f, s
+
+    def test_open_pr_in_review_does_not_escalate(self):
+        f, state = self.idle([pr()])
+        for offset in (1200, 3000, 7200):
+            actions, state, rows, stalled = result(f, state, NOW+offset)
+            f = apply(f, actions)
+            escalation, state = board.nudges(stalled, state, NOW+offset)
+            with self.subTest(offset=offset):
+                self.assertEqual(f['cards'][0]['status'], 'review')
+                self.assertFalse(any(tag.startswith('idle ') for tag in f['cards'][0]['tags']))
+                self.assertFalse(rows[0]['now'].startswith('idle '))
+                self.assertEqual(escalation, [])
 
     def test_idle_stalled_and_elapsed(self):
         f, s = self.idle()
@@ -328,6 +354,9 @@ class BoardTests(unittest.TestCase):
     def test_excluded_cards(self):
         for c in (card(human=True), card(status='done'), card(status='backlog')):
             self.assertEqual(result(facts(c))[0], [])
+            f = facts(dict(c, tags=['keep', 'queued', 'gating', 'merging']))
+            actions, *_ = result(f)
+            self.assertEqual(apply(f, actions)['cards'], [dict(c, tags=['keep'])])
 
     def test_repeat_has_no_actions_and_no_input_mutation(self):
         f = facts()
@@ -372,7 +401,7 @@ class BoardTests(unittest.TestCase):
         with patch.object(board.kanzo, 'connect'), patch.object(board.kanzo, 'human'), \
                 patch.object(board.kanzo, 'update', side_effect=lambda _k, **kw: captured.append(kw.get('tags', ''))):
             board.apply_actions(planned, working, {'_nudges': {'root': {'count': 3}}}, {},
-                                [{'thread': 'root'}], save=lambda _: None)
+                                [{'thread': 'root', 'cards': ['chat#29']}], save=lambda _: None)
         self.assertIn('pr-8', captured[-1])
         self.assertIn('stuck', captured[-1])
 
@@ -427,17 +456,22 @@ class BoardTests(unittest.TestCase):
 
     def test_replayed_stuck_is_dropped_when_no_longer_eligible(self):
         action = dict(kind='stuck', key='chat#29', thread='root')
-        for change, stalled in [({'human': True}, [{'thread': 'root'}]),
-                ({'status': 'done'}, [{'thread': 'root'}]),
-                ({'status': 'backlog'}, [{'thread': 'root'}]), ({}, []),
-                ({}, [{'thread': 'root'}])]:
+        eligible = [{'thread': 'root', 'cards': ['chat#29']}]
+        for change, stalled, expected in [
+            ({'human': True}, eligible, []),
+            ({'status': 'done'}, eligible, []),
+            ({'status': 'backlog'}, eligible, []),
+            ({}, [], []),
+            ({}, [{'thread': 'root', 'cards': ['chat#30']}], []),
+            ({}, eligible, [action]),
+        ]:
             with self.subTest(change=change, stalled=stalled):
                 previous = {'_outbox': [action], '_nudges': {'root': {'count': 3}}}
                 state = copy.deepcopy(previous)
                 sent = []
                 board.apply_actions([], facts(card(**change)), previous, state, stalled,
                                     lambda batch, _: sent.extend(batch), lambda _: None)
-                self.assertEqual(sent, [action] if not change and stalled else [])
+                self.assertEqual(sent, expected)
                 self.assertEqual(state['_outbox'], [])
 
     def test_explicit_card_commands_wait_and_report_busy(self):

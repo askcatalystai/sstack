@@ -10,7 +10,8 @@ Progress and errors that do not end the run go to stderr.
 
 --until
   green       required checks passed on the current head (every CI check when
-              the base branch requires none; an empty list can be green)
+              the base branch requires none; no checks can be green after
+              the watcher has seen the same head for two minutes)
   ready      green, Greptile or Macroscope reviewed the current head, and no
               review thread is unresolved (default)
   any-change  stop after the first poll that prints an event
@@ -67,6 +68,7 @@ STATE_DIR = Path.home() / ".local" / "state" / "pr-wait"
 # A state file older than this describes an old session. Start a fresh baseline
 # instead of replaying hours of comments as new events.
 STALE_STATE_SECONDS = 6 * 3600
+EMPTY_CHECK_GRACE_SECONDS = 120
 MAX_FAILED_POLLS = 10
 TRANSIENT = re.compile(
     r"HTTP (5\d\d|429)|rate limit|timed? ?out|connection (reset|refused)|EOF|"
@@ -258,6 +260,8 @@ class Watcher:
         self.printed: set[str] = set()
         self.events = 0
         self.required: set[str] | None = None
+        self.check_head: str | None = None
+        self.head_seen_at = 0.0
         self.prev_snapshot: list[tuple[str, str]] | None = None
         self.pr_files: dict[str, set[str]] = {}
 
@@ -353,8 +357,13 @@ class Watcher:
             self.required = required_checks(self.repo, base)
             required = ", ".join(sorted(self.required)) or "none configured; watching CI checks"
             log(f"watching {self.repo}#{self.pr} until {self.until}; required checks: {required}")
-        checks = self.fetch_checks()
         head = pr["headRefOid"]
+        now = time.monotonic()
+        if head != self.check_head:
+            self.check_head = head
+            self.head_seen_at = now
+            self.prev_snapshot = None
+        checks = self.fetch_checks()
         short = head[:7]
         mine = {who(pr)[0], pr["viewer"]}
         comments = pr["comments"]["nodes"]
@@ -376,7 +385,9 @@ class Watcher:
                 fail_lines.append(f"{label} failed: {name} {link}")
                 self.emit(f"fail:{head}:{name}:{link}", fail_lines[-1])
         watched = {name: c for name, c in checks.items() if bot_name(name) not in ADVISORY_BOTS}
-        ci_done = all(bucket(n) != "pending" for n in ci_checks)
+        ci_done = (bool(ci_checks) or now - self.head_seen_at >= EMPTY_CHECK_GRACE_SECONDS) and all(
+            bucket(n) != "pending" for n in ci_checks
+        )
         all_done = ci_done and all(c["bucket"] != "pending" for c in watched.values())
         # Checks appear a few seconds after a push. Two identical polls in a row
         # guard against calling a half-registered set of checks finished.

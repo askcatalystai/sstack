@@ -4,7 +4,7 @@
 set -u
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 dir=$common/sidstack
-legacy=$common/'sid-'gate
+legacy=$common/sid-gate
 mkdir -p "$dir" || exit 1
 exec 9>"$dir/mode.lock"
 flock 9 || exit 1

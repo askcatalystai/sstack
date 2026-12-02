@@ -10,7 +10,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 git init -q "$t/mode"
 cd "$t/mode" || exit 1
 common=$(git rev-parse --path-format=absolute --git-common-dir)
-legacy=$common/sid-''gate
+legacy=$common/sid-gate
 mkdir -p "$legacy"
 printf 'lane=full\ncoder=claude\nreviewers=astra\n' > "$legacy/mode"
 printf '2026-11-13T00:00:00Z\treviewers\tastra\toperator preference\n' > "$legacy/mode.log"

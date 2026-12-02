@@ -51,7 +51,7 @@ unresolved threads, PR closed), and 2 on bad input.
 - `ready` (default): required checks green, Greptile or Macroscope reviewed the
   head, and no unresolved threads. Use this to babysit.
 - `green`: CI checks only. Use it when the repo has no Greptile or
-  Macroscope. If no checks are configured or reported, it exits after the check list stabilizes.
+  Macroscope. With no CI checks, it exits once the check list is stable and the watcher has seen the same head for two minutes.
 - `any-change`: exit on the first event.
 
 In Claude Code, run it with the Monitor tool (`timeout_ms: 3600000`), so each

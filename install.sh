@@ -55,7 +55,7 @@ else
   echo "kept ~/.config/sidstack/env: this shell has no ${missing% }; rerun install.sh from your usual shell"
 fi
 unit_dir=$HOME/.config/systemd/user
-retired_unit='sid-'health
+retired_unit=sid-health
 # Stop any merge-train runner left from before the train was removed.
 command -v systemctl >/dev/null 2>&1 && systemctl --user stop 'sid-train-*' >/dev/null 2>&1 || true
 if [ -e "$unit_dir/$retired_unit.timer" ] || [ -e "$unit_dir/$retired_unit.service" ] ||
