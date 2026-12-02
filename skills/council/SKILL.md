@@ -96,9 +96,11 @@ Kanzo is the source of truth, not a file. Where the project has no board, ask.
 
 ### 3. Each PR item
 
-Work each item the `full-send` way: a `delegate_task` worktree for Sol, the
-bug pass, Astra, Claude's final call, Sol's one fix, proof, `sid-gate.sh`, PR,
-watch, `sid-merge.sh`, then a live check. Inside a phase, PRs that touch disjoint
+Follow `full-send` for each PR. The builder records covering tests and typechecks
+in `## Proof`. Run the bug pass, get Astra’s approval of the head, and confirm
+readiness with the orchestrator. Squash-merge with
+`gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`, then check the deployment.
+Inside a phase, PRs that touch disjoint
 files run in parallel, each in its own worktree. Each brief carries the card in
 full: read it, check its line numbers, and check history before undoing a
 deliberate choice (`git log -S`). Never switch the main checkout's branch.

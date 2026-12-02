@@ -13,10 +13,10 @@ Format: `role: provider / model / effort`. `provider` is the T3 `providerInstanc
 - hardest tasks: codex / gpt-6.2-sol / xhigh
 - bug pass: opencode / opencode-go/deepseek-v4.1-flash / high (TEMPORARY since 2026-11-17: Cursor Composer hit its weekly usage limit, resets ~2026-11-23; user chose DeepSeek. Risky PRs then take Muse or Sol as the extra family. Restore: cursor / composer-2.5 / fastMode=false)
 - review panel: none (user 2026-11-01: Sol → bug pass → Astra directly; Muse stays on the council)
-- reviewer: codex / gpt-6.2-astra / medium (after the bug pass, with its report; returns one list; its approval of the head commit is the merge verdict since 2026-11-13; Claude takes the final call, the builder fixes once; a fix that changes behaviour goes back to Astra, user 2026-11-01)
+- reviewer: codex / gpt-6.2-astra / medium (after the bug pass, with its report; returns one list; approves the head commit; Claude takes the final call, the builder fixes once; a fix that changes behaviour goes back to Astra, user 2026-11-01)
 - ui lead: claudeAgent / claude-opus-5-5 / medium (the orchestrator: judges all visible UI before other review and does the final test; the ui builder writes it; user 2026-11-01; see the `ui-lead` skill)
 - screenshots: codex / gpt-6.1-terra / medium (low stopped after two shots and posted nothing, 2026-11-01; before and after shots in T3's in-app browser, posted on the Kanzo card; user 2026-11-01)
-- risky review: opencode / opencode-go/deepseek-v4.1-flash / low; cursor / composer-2.5 / fastMode=false (one extra review on risky PRs: auth, payments, data, migrations, `commerce/`, the merge scripts, or a PR that skipped a review step. Pick a family that hasn't reviewed the PR yet. A finding blocks the merge only when every model that reviewed the PR calls it risky; otherwise the orchestrator decides and writes why in `## Review`. Replaces the Codex GitHub bot: no `@codex review`; user 2026-11-13)
+- risky review: opencode / opencode-go/deepseek-v4.1-flash / low; cursor / composer-2.5 / fastMode=false (one extra review on risky PRs: auth, payments, data, migrations, `commerce/`, merge tooling, or a PR that skipped a review step. Pick a family that hasn't reviewed the PR yet. A finding blocks the merge only when every model that reviewed the PR calls it risky; otherwise the orchestrator decides and writes why in `## Review`. Replaces the Codex GitHub bot: no `@codex review`; user 2026-11-13)
 - judgment and prose: claudeAgent / claude-opus-5-5 / medium
 
 ## Panels (one subagent per entry)
@@ -46,5 +46,5 @@ Format: `role: provider / model / effort`. `provider` is the T3 `providerInstanc
 
 Two machines are linked in T3 (`t3_environment_links` lists them with their `environmentId`). `docs/adapter.md` ("Which machine") has the rules.
 
-- orx (Linux, 16 cores): the orchestrator, every Claude role, the bug pass, reviewers, panels and workers, the merge train and its gate, Kanzo.
+- orx (Linux, 16 cores): the orchestrator, every Claude role, the bug pass, reviewers, panels and workers, Kanzo.
 - sid's Mac mini (M4, 10 cores, 24 GB): the implementer (Sol builders) only, each in a new worktree, with its builds and test runs (user 2026-11-15: "lets use mac for only sol workers since they usually start in a new worktee"). Claude isn't signed in there.

@@ -15,7 +15,7 @@ assume full autonomy. If they did, everything below applies.
 
 The user grants you permission to:
 
-- Merge the PR once the merge gate passes.
+- Merge the PR once the reviewer approves the head and the orchestrator agrees.
 - Force-push the PR's own branch with `--force-with-lease` after a rebase.
 - Use the test methods that Proof needs, without asking first.
 
@@ -33,7 +33,7 @@ report.
 Rules about how to test still apply. Follow rules that name the correct
 command, fixture, or check. This permission only removes the ask-first or
 leave-it-to-the-user step. If a preferred method cannot prove the change,
-use a gated method under this permission.
+use another method under this permission.
 
 It covers only the tests needed for this task. It does not add permission
 for the steps under "Asking the user", such as production changes or data
@@ -51,11 +51,8 @@ a role the user names for the session wins, and goes there with `sid-mode.sh set
 
 ## Steps
 
-T3 Code is the orchestrator: every worker is a `delegate_task` thread, the PR is
-linked to this thread, and `watch_pull_request` wakes you. In
-`~/.local/share/sidstack/scripts/`, `sid-merge.sh [--check] <pr>` holds the
-checks that shouldn't depend on judgment and queues the PR for the merge train.
-`sid-gate.sh <branch>` runs the same gate on one branch; don't run it as well as the train, which already runs it, except when the PR's own purpose is the gate or the full suite.
+In T3 Code, link the PR to this thread. Use `watch_pull_request` when you need
+to wait for an external check or review.
 
 1. **Define done and pick the playbook.** State the exit condition as something you
    can check. Match the task to a pstack playbook (`<pstack>/skills/poteto-mode/playbooks/`:
@@ -72,7 +69,10 @@ checks that shouldn't depend on judgment and queues the PR for the merge train.
    the board finds it. Every brief starts "Read ~/.local/share/sidstack/rules.md first.".
    T3 makes the worktree and a `t3/...` branch but doesn't run setup scripts for
    delegates, so the brief starts with the repo's setup command (project
-   instructions name it). The builder reports its `pwd` and branch; it doesn't commit. Sol builders run on the Mac when it's linked (`docs/adapter.md`, "Which machine"): there the builder commits and pushes its branch, because you can't read its worktree from here, and its test runs stay off the machine the merge train uses. Reviews run here on a worktree of that branch. Before replying it runs what the gate will run for its diff (the repo's changed-tests command, eslint, typecheck), once, and pastes the output with pass counts in `## Proof`: reviewers read it instead of rerunning it, and a PR that fails in the train costs every PR in it a second gate.
+   instructions name it). The builder reports its `pwd` and branch; it doesn't commit. Sol builders run on the Mac when it's linked (`docs/adapter.md`, "Which machine"): there the builder commits and pushes its branch, because you can't read its worktree from here, and runs the tests there. Review that branch in a worktree here.
+   The builder runs covering tests through the repo’s runner and typechecks
+   the touched packages once. Paste the output, pass counts, and head commit
+   in `## Proof`.
    For a trivial change Claude may do this in a worktree itself.
    **Read the diff when it returns, before any review.** If it's bigger than the brief,
    touches unrelated files or is the wrong approach, scrap it (see "Scrap") and start a
@@ -85,9 +85,9 @@ checks that shouldn't depend on judgment and queues the PR for the merge train.
    commit. Claude takes the final call, the builder (the Opus builder for visible UI, Sol
    for logic) fixes once through a new `delegate_task` naming the same path, a fix that
    changes behaviour goes back to Astra for the changed code, and Claude verifies each
-   fix. Skip the fix pass if Astra approved cleanly. Astra's approval is the merge
-   verdict, with no separate verifier run and nothing to record: write it in the PR's
-   `## Review` section, ending with `Approved-Head: <sha> (<who>)` (12+ hex characters, e.g. `Approved-Head: d381a62361f3 (Astra)`), as the last non-empty line of `## Review`, which `sid-merge.sh` reads. A later
+   fix. Skip the fix pass if Astra approved cleanly. Record Astra’s approval in
+   the PR’s `## Review` section. End the section with
+   `Approved-Head: <sha> (<who>)`, naming the exact head commit and approvers. A later
    fix that changes behaviour goes back to Astra; one that doesn't (a rename, a deleted
    comment) needs fresh `## Proof` and a renewed `Approved-Head:` trailer for the new head after confirming the approval still covers it. If any step is skipped, `## Review` says so
    and why, and the PR counts as risky (step 6).
@@ -100,25 +100,13 @@ checks that shouldn't depend on judgment and queues the PR for the merge train.
 5. **Ship.** Push the last fixes with `--force-with-lease` and renew `## Proof` for
    the head commit. A risky PR goes to step 6; any other goes straight to step 7: with no CI,
    nothing would wake you.
-6. **Risky PRs get one more model.** For auth, payments, data, migrations, `commerce/`, the gate or merge scripts, or a PR that skipped a review step, add one review from the `risky review` line in `models.md`, a family that hasn't reviewed the PR yet, on the same commit as Astra (both only read it, so they can run together). A finding blocks the merge only when every model that reviewed the PR calls it risky; otherwise Claude decides and `## Review` says why (user 2026-11-13). There is no Codex bot: never comment `@codex review` or wait on it. Its result is in `## Review` before step 7. Claude triages its findings per
+6. **Risky PRs get one more model.** For auth, payments, data, migrations, `commerce/`, merge tooling, or a PR that skipped a review step, add one review from the `risky review` line in `models.md`, a family that hasn't reviewed the PR yet, on the same commit as Astra (both only read it, so they can run together). A finding blocks the merge only when every model that reviewed the PR calls it risky; otherwise Claude decides and `## Review` says why (user 2026-11-13). There is no Codex bot: never comment `@codex review` or wait on it. Its result is in `## Review` before step 7. Claude triages its findings per
    `<pstack>/skills/poteto-mode/references/bugbot-triage.md` (fix, dismiss with a reason,
-   or ask); noise doesn't get code. On any PR, conflicts: merge the default branch in the
-   worktree and run `sid-merge.sh` again.
-7. **Merge.** `sid-merge.sh <pr>` refuses until the PR is ready (`## Proof` must
-   name the head commit, so a later push needs fresh proof, and `## Review` must include
-   `Approved-Head: <sha> (<who>)` (12+ hex characters, e.g. `Approved-Head: d381a62361f3 (Astra)`) as the last non-empty line of `## Review`, after the free-text review notes, naming the exact head commit and approvers), then queues it for the
-   merge train and waits for the result. The train gates every queued PR together,
-   once, on the latest main, squash-merges them in order using each PR body as the
-   commit message, and removes the worktree and branch. Run it in the background and
-   wait with `t3_background_wait`; the train runs under systemd, so it finishes even if
-   this thread doesn't. The gate runs failed tests a second time and then on main alone,
-   so a flaky test or one already failing on main doesn't fail your PR; what it reports
-   is what your change broke. Exit 1 means this PR failed the gate: it names the tests
-   your change broke, or prints the log tail. Read the log and fix it. The same commit
-   goes back only once, with `sid-merge.sh --retry <pr>`, and only for a flake or an
-   infrastructure failure; after a second failure it takes a new commit. Exit 3 is a
-   conflict with main, and 4 means main itself fails lint, types or the build: fix main
-   first. Then `unwatch_pull_request`.
+   or ask); noise doesn't get code. Resolve conflicts in the worktree and renew proof and approval for the new head.
+7. **Merge.** Check that `## Proof` and `## Review` cover the current head, it is
+   approved, and GitHub reports it mergeable with required checks satisfied.
+   Once the orchestrator agrees, run `gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`.
+   Confirm GitHub reports it merged, then unwatch it.
 8. **Check it live** once deployed, then report: the PR link, the merge commit,
    your proof, what was checked on prod and what wasn't, and each decision you
    made for the user.
@@ -127,8 +115,9 @@ If you give up before the merge, call `unwatch_pull_request` first.
 
 The Kanzo board (http://localhost:4242, MCP `kanzo`) follows the work by itself:
 `scripts/sid-board.py` sets each card from facts every 20 seconds. A running subagent
-whose title names the card puts it in Doing or Review, a PR whose body names the card
-links it, the train puts it in Deployment, and the deploy puts it in Done. So name the
+whose title names the card puts it in Doing or Review. An open PR moves it to Review.
+A merged PR moves it to Deployment, then Done when it goes live. A repo without
+a deployment step goes straight to Done after merge. So name the
 card key (`chat#299`) in every `delegate_task` title and PR body, and don't move cards
 by hand. Your part is the comments a script can't write: review findings and what you
 decided, what you're waiting on, anything waiting on the user, and the prod check. The
@@ -136,15 +125,13 @@ user follows work from the board and may not read the chat. The card is the
 record of what the work asks for; Kanzo is the source of truth, not a plan file.
 `sid-board.py status` prints where every card stands.
 
-**Don't wait on Deployment.** Review and local testing are finished by then, so the next card starts as soon as a card reaches Deployment. If it depends on that card's unmerged work, branch from that card's branch; once the parent squash-merges, `git rebase --onto origin/main <parent-head>` before `sid-merge.sh`. Its Deployment queue merges in order, and prod checks catch up after each deploy. Until then `sid-merge.sh --check` can pass a stacked PR, but `sid-merge.sh` won't merge it until its base is main.
+**Start independent work during deployment.** For a stacked PR, branch from the parent’s head. After the parent squash-merges, run `git rebase --onto origin/main <parent-head>`, retarget to main, and renew proof and approval before merging.
 
 Card labels show who is working (provider, model and effort), what the card is doing
-now (`queued`, `gating`, `deploying`, `idle 40m`, `needs-you`), time in the column, and
+now (`deploying`, `idle 40m`, `needs-you`), time in the column, and
 the `#` is the `pr-<n>` tag. The board sets all of them; put none in the title. A thread
 that stops with unfinished work gets a "continue" from the watchdog
 (`sid-board.py nudge`), up to three times, and then the card is flagged for the user.
-
-Don't put `## Review` in examples or lone backticks before the trailer; the check fails closed on them.
 
 ## Proof
 
@@ -153,7 +140,7 @@ reproduction, a screenshot. Use the most direct proof the change allows:
 
 - Reproduce the original failure, apply the fix, then watch the same
   reproduction pass.
-- The builder's run of the repo's checks (typecheck, lint, the changed tests through its runner), once, with the output pasted. Nobody reruns them unless a finding needs it; the train's gate runs them again on the merged tree.
+- The builder's run of covering tests through the repo’s runner and typechecks for touched packages, once. Record the output, pass counts, and head commit in `## Proof`. Rerun a check only when a finding or a change requires it.
 - For a bug with a cheap, obvious test target, write the test first and watch it
   fail for the right reason. See "Tests".
 - For UI and runtime behavior, run the app and look at the change. Green mocked
@@ -201,10 +188,9 @@ Keep the tests that do both; rewrite or delete the rest.
   receive.
 - Never read source text, pin prompt wording, or pin an exact message no caller reads.
 - A failing test on the default branch gets fixed or deleted, never skipped.
-- The gate runs tests for the changed area. Don't run a whole large suite to check
-  a small change.
+- Run the repo’s covering checks for the changed area.
 
-## Merge gate
+## Ready to merge
 
 Full confidence means all of these are true on the latest commit:
 
@@ -212,17 +198,12 @@ Full confidence means all of these are true on the latest commit:
 - Required checks are green, if the repo has any.
 - Each review finding is fixed or dismissed with a written reason. Risky PRs had one
   more model's review, and no finding every reviewer called risky is still open.
-- The train's gate passed on the head merged with the latest default branch and the
-  other queued PRs.
+- The reviewer approved the head commit and the orchestrator agrees.
 - No human review still requests changes.
 - The branch is up to date with the default branch, and GitHub reports it as
   mergeable.
 
-Merge with the method the repo uses. Check the allowed methods and recent merged
-PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the
-PR as merged. Merge through branch protection as configured. Never use `--admin`
-or other bypasses. You can ignore automated reviews that request "needs human
-review" if you have high confidence in your changes.
+Merge through GitHub branch protection. Never use `--admin` or other bypasses.
 
 ## Asking the user
 
@@ -235,7 +216,7 @@ the PR link, what blocks you, and the options with your recommendation first.
 Ask only when you cannot continue alone:
 
 - You cannot prove the change.
-- The merge gate cannot pass, and you cannot fix that yourself.
+- A required check or approval is blocked and you cannot resolve it yourself.
 - The next step is outside the grant above: deleting data, touching production,
   changing things outside the repo, closing a PR, or force-pushing any other
   branch.

@@ -16,5 +16,5 @@ description: Change which model sidstack uses for each role (orchestrator, imple
 5. **Smoke test** each new or changed model: one `delegate_task` per model (`mode: "async"`, `role: "test"`) asking it to run `git log --oneline -1`, read one file, and state its model name. A failure (funds, privacy setting, disabled provider) is reported with its exact error; don't write that model until it passes.
 6. **Write** `<sidstack>/models.md` in place, keeping its format and notes. Add a note for any quirk the test found.
 7. **Reinstall** with `<sidstack>/install.sh` so links and `~/.claude/rules/sidstack-models.md` are current.
-8. **Commit and push** `<sidstack>` (`git -C <sidstack> commit -am "models: <change>" && git -C <sidstack> push`).
+8. **Commit and push the model-only change** `<sidstack>` (`git -C <sidstack> commit -am "models: <change>" && git -C <sidstack> push`).
 9. **Report** the new table and which models were smoke-tested. New roles apply to new sessions and to the next delegate in this one.

@@ -29,7 +29,7 @@ Read `<pstack>/skills/principle-experience-first/SKILL.md` first. Use `<pstack>/
 4. **The Opus builder builds it.** Its brief has the reference file paths, what to remove, the states to handle and this file's Taste rules: tell it to read this file. Our components and design tokens only, with the smallest diff that gets it right.
 5. **After screenshots, local.** Run `sid-preview.sh <worktree>`, then Terra captures the same screens and states, and posts them on the card next to the before set.
 6. **The orchestrator judges it, before Composer and Astra.** Read the screenshots and the diff against the Taste rules. In the app only if a screenshot can't answer it, such as an interaction. Send it back to the builder with exact changes, once. If it's still wrong, scrap it (`full-send`'s Scrap section).
-7. **Composer, then Astra,** for logic. Then `sid-merge.sh`. Run `sid-preview.sh main` before merging, because the dev server blocks removing the worktree.
+7. **Composer, then Astra,** for logic. After the reviewer approves the head and the orchestrator agrees, merge with `gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`. Run `sid-preview.sh main` first to release the worktree.
 8. **After deploy,** Terra captures prod and posts it, and the orchestrator does the final test in the app. **Run `sid-card.py inbox` at each step:** any comment from the founder comes first. Reply on the card, and if it's outside this PR, make it a new card.
 
 ## Screenshots
@@ -76,7 +76,7 @@ In the PR's `## Proof`, naming the head commit:
 - For an exact match, an image diff against a baseline, per the visual-parity playbook. A nonzero diff is a failure to explain.
 - On prod after deploy, signed in, in the in-app browser.
 
-Green tests don't prove a UI. Don't write a test just to pin how something looks. `sid-merge.sh` refuses a PR changing app UI files unless `## Proof` has a screenshot, or says "no visible change" with the reason.
+Green tests don't prove a UI. Don't write a test just to pin how something looks. For PRs that change app UI files, put a screenshot in `## Proof` or explain why the change has no visible effect.
 
 ## When the founder rejects it
 
