@@ -280,17 +280,27 @@ def gather_threads():
     return result
 
 
+def git_quiet(path, *args):
+    try:
+        run = subprocess.run(['git', *args], cwd=path, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return run.stdout.strip() if run.returncode == 0 else None
+
+
 def train_landings(path):
     landed = {}
-    folder = Path(path).expanduser() / '.git' / 'sid-gate' / 'train' / 'landed'
+    common = git_quiet(Path(path).expanduser(), 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    folder = Path(common or Path(path).expanduser() / '.git') / 'sid-gate' / 'train' / 'landed'
     for record in sorted(folder.glob('*.json')) if folder.is_dir() else []:
         try:
-            sha = json.loads(record.read_text()).get('oid')
+            data = json.loads(record.read_text())
             number = int(record.stem)
+            sha, head = data.get('oid'), data.get('head')
         except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha):
-            landed[number] = sha
+        if all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{40}', v) for v in (sha, head)):
+            landed[number] = (sha, head)
     return landed
 
 
@@ -314,8 +324,10 @@ def gather_github(path, info, cards):
     # them as CLOSED. Its per-PR landing records name the commit that landed.
     landed = train_landings(path)
     for pr in prs:
-        if pr['state'] == 'CLOSED' and pr['number'] in landed:
-            pr.update(state='MERGED', mergeCommit={'oid': landed[pr['number']]},
+        sha, head = landed.get(pr['number'], (None, None))
+        if (pr['state'] == 'CLOSED' and sha and head == pr.get('headRefOid') and
+                git_quiet(path, 'merge-base', '--is-ancestor', sha, 'origin/HEAD') is not None):
+            pr.update(state='MERGED', mergeCommit={'oid': sha},
                       mergedAt=pr.get('mergedAt') or pr.get('closedAt'))
     def deployments():
         deploys = json.loads(command('gh', 'api', f'repos/{name}/deployments?per_page=20', cwd=path))

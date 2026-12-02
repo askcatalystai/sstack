@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 import tempfile
+import subprocess
 import json
 
 # -I omits the script directory; import only the sibling modules explicitly.
@@ -153,25 +154,40 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(result(f)[2][0]['column'], 'done')
 
     def test_train_landed_closed_pr_counts_as_merged(self):
-        sha = 'a' * 40
+        sha, head, other = 'a' * 40, 'b' * 40, 'c' * 40
         with tempfile.TemporaryDirectory() as tmp:
             landed = Path(tmp, '.git', 'sid-gate', 'train', 'landed')
             landed.mkdir(parents=True)
-            (landed / '7.json').write_text(json.dumps({'oid': sha}))
+            for n in (7, 10, 11, 12):
+                (landed / f'{n}.json').write_text(json.dumps({'oid': sha if n != 12 else other, 'head': head}))
             (landed / '9.json').write_text('not json')
+            listed = [pr(number=7, state='CLOSED', headRefOid=head, closedAt='2026-11-29T23:27:27Z'),
+                      pr(number=8, state='CLOSED', headRefOid=head),
+                      pr(number=9, state='CLOSED', headRefOid=head),
+                      pr(number=10, state='OPEN', headRefOid=head),
+                      pr(number=11, state='CLOSED', headRefOid=other),
+                      pr(number=12, state='CLOSED', headRefOid=head)]
             def command(*args, **kw):
                 if args[:3] == ('gh', 'pr', 'list'):
-                    return json.dumps([pr(number=n, state='CLOSED', closedAt='2026-11-29T23:27:27Z')
-                                       for n in (7, 8, 9)])
+                    return json.dumps(listed)
                 if args[:2] == ('gh', 'api'):
                     return '[]'
                 return ''
-            with patch.object(board, 'command', side_effect=command):
+            def git(args, **kw):
+                done = subprocess.CompletedProcess(args, 1, '', '')
+                if args[1:3] == ['rev-parse', '--path-format=absolute']:
+                    done.returncode, done.stdout = 0, str(Path(tmp, '.git'))
+                if args[1:3] == ['merge-base', '--is-ancestor']:
+                    done.returncode = 0 if args[3] == sha else 1
+                return done
+            with patch.object(board, 'command', side_effect=command), \
+                    patch.object(board.subprocess, 'run', side_effect=git):
                 repo = board.gather_github(tmp, dict(nameWithOwner='owner/repo'), [])
         states = {p['number']: (p['state'], (p.get('mergeCommit') or {}).get('oid')) for p in repo['prs']}
-        self.assertEqual(states, {7: ('MERGED', sha), 8: ('CLOSED', None), 9: ('CLOSED', None)})
+        self.assertEqual(states, {7: ('MERGED', sha), 8: ('CLOSED', None), 9: ('CLOSED', None),
+                                  10: ('OPEN', None), 11: ('CLOSED', None), 12: ('CLOSED', None)})
         f = facts(card(status='deployment', tags=['pr-7']), ts=[])
-        f['repos']['/repo'] = repo
+        f['repos']['/repo'] = {**repo, 'prs': [p for p in repo['prs'] if p['number'] == 7]}
         self.assertEqual(result(f)[2][0]['column'], 'done')
 
     def test_github_cache_cadence_and_expiry(self):
