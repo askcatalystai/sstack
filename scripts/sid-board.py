@@ -280,6 +280,34 @@ def gather_threads():
     return result
 
 
+def git_quiet(path, *args):
+    try:
+        run = subprocess.run(['git', *args], cwd=path, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return run.stdout.strip() if run.returncode == 0 else None
+
+
+def train_landings(path):
+    landed = {}
+    common = git_quiet(Path(path).expanduser(), 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    folder = Path(common or Path(path).expanduser() / '.git') / 'sid-gate' / 'train' / 'landed'
+    for record in sorted(folder.glob('*.json')) if folder.is_dir() else []:
+        try:
+            data = json.loads(record.read_text())
+            number = int(record.stem)
+            sha, head, date = data.get('oid'), data.get('head'), data.get('date')
+        except (OSError, ValueError, AttributeError):
+            continue
+        if all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{40}', v) for v in (sha, head)):
+            try:
+                seconds(date)
+            except (TypeError, ValueError, AttributeError):
+                date = None
+            landed[number] = (sha, head, date)
+    return landed
+
+
 PR_FIELDS = 'number,state,title,body,headRefName,headRefOid,mergedAt,mergeCommit,closedAt,createdAt,updatedAt'
 
 
@@ -296,6 +324,15 @@ def gather_github(path, info, cards):
     for number in missing[:20]:
         prs.append(json.loads(command('gh', 'pr', 'view', str(number), '--repo', name,
                                       '--json', PR_FIELDS, cwd=path)))
+    # The retired merge train pushed to main and closed each PR, so GitHub reports
+    # them as CLOSED. Its per-PR landing records name the commit that landed.
+    landed = train_landings(path)
+    for pr in prs:
+        sha, head, date = landed.get(pr['number'], (None, None, None))
+        if (pr['state'] == 'CLOSED' and sha and head == pr.get('headRefOid') and
+                git_quiet(path, 'merge-base', '--is-ancestor', sha, 'origin/HEAD') is not None):
+            pr.update(state='MERGED', mergeCommit={'oid': sha},
+                      mergedAt=pr.get('mergedAt') or date or pr.get('closedAt'))
     def deployments():
         deploys = json.loads(command('gh', 'api', f'repos/{name}/deployments?per_page=20', cwd=path))
         repo['no_deploy'] = not deploys
