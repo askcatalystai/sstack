@@ -35,8 +35,8 @@ def thread(**kw):
 
 
 def facts(c=None, p=None, ts=None):
-    return dict(cards=[c or card()], projects=['chat', 'process'],
-                repos={'/repo': dict(name='owner/repo', prs=[p or pr()], train_ok=True)},
+    return dict(cards=[c or card()],
+                repos={'/repo': dict(name='owner/repo', prs=[p or pr()])},
                 threads=[thread()] if ts is None else ts)
 
 
@@ -60,16 +60,16 @@ class BoardTests(unittest.TestCase):
                            (thread(model='composer'), 'review'), (thread(title='Verify chat#29'), 'review'),
                            (thread(model='gpt-6.1-terra'), 'todo')]:
             with self.subTest(ts=ts):
-                a, s, rows, _ = result(facts(ts=[ts]))
-                c = apply(facts(ts=[ts]), a)['cards'][0]
+                a, s, rows, _ = result(facts(p=pr(title='other'), ts=[ts]))
+                c = apply(facts(p=pr(title='other'), ts=[ts]), a)['cards'][0]
                 self.assertEqual(c['status'], status)
                 self.assertTrue({'codex', ts['model'], 'high'} <= set(c['tags']))
                 self.assertEqual(rows[0]['owner'], 'root')
 
     def test_no_worker_moves_backwards(self):
         for status in ('review', 'deployment'):
-            a, *_ = result(facts(card(status=status)))
-            self.assertEqual(apply(facts(card(status=status)), a)['cards'][0]['status'], status)
+            a, *_ = result(facts(card(status=status), pr(title='other')))
+            self.assertEqual(apply(facts(card(status=status), pr(title='other')), a)['cards'][0]['status'], status)
 
     def test_pr_token_and_tags(self):
         f = facts(p=pr(title='chat#299'), ts=[])
@@ -95,7 +95,7 @@ class BoardTests(unittest.TestCase):
 
     def test_idle_without_pr_and_closed_pr(self):
         for status in ('doing', 'review', 'deployment', 'todo'):
-            for ps in ([], [pr(state='CLOSED')], [pr()], [pr(phase='queued')]):
+            for ps in ([], [pr(state='CLOSED')], [pr()]):
                 with self.subTest(status=status, prs=ps):
                     f = facts(card(status=status), ts=[thread(run='completed'),
                         thread(id='root', parent=None, title='owner', run='completed')])
@@ -106,8 +106,8 @@ class BoardTests(unittest.TestCase):
                     f = apply(f, a)
                     self.assertFalse(result(f, state, NOW+1199)[2][0]['now'].startswith('idle '))
                     a, _, rows, stalled = result(f, state, NOW+1200)
-                    expected = not any(p.get('phase') for p in ps) and (
-                        status in ('doing', 'review') or status == 'deployment' and bool(ps))
+                    expected = (bool(ps) and ps[0]['state'] == 'OPEN' or
+                                status in ('doing', 'review') or status == 'deployment' and bool(ps))
                     self.assertEqual(rows[0]['now'].startswith('idle '), expected)
                     if expected and not ps:
                         self.assertIn('no PR', stalled[0]['reason'])
@@ -120,11 +120,11 @@ class BoardTests(unittest.TestCase):
             f['repos']['/repo']['prs'] = []
             self.assertEqual(set(apply(f, result(f)[0])['cards'][0]['tags']) - {'<1m'}, {'keep'})
 
-    def github_command(self, calls, common):
+    def github_command(self, calls):
         def command(*args, **kw):
             calls.append(args)
             if args[:3] == ('gh', 'repo', 'view'):
-                return json.dumps(dict(nameWithOwner='owner/repo', defaultBranchRef={'name': 'main'}))
+                return json.dumps(dict(nameWithOwner='owner/repo'))
             if args[:3] == ('gh', 'pr', 'list'):
                 return json.dumps([pr(number=100, title='other')])
             if args[:3] == ('gh', 'pr', 'view'):
@@ -134,48 +134,38 @@ class BoardTests(unittest.TestCase):
                 if args[2].endswith('/statuses'):
                     return '[{"state":"success"}]'
                 return '[{"id":1,"sha":"live","environment":"OpenEcommerce / production"}]'
-            if args[:2] == ('git', 'rev-parse'):
-                return str(common)
-            if args[:2] == ('git', 'ls-remote'):
-                return 'mainsha refs/heads/main'
             return ''
         return command
 
     def test_missing_tagged_pr_is_fetched_and_lookup_is_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
-            with patch.object(board, 'command', side_effect=self.github_command(calls, Path(tmp))), \
+            with patch.object(board, 'command', side_effect=self.github_command(calls)), \
                     patch.object(board.subprocess, 'run') as ancestry:
                 ancestry.return_value.returncode = 0
-                info = dict(nameWithOwner='owner/repo', defaultBranchRef={'name': 'main'})
+                info = dict(nameWithOwner='owner/repo')
                 cards = [card(status='review', tags=[f'pr-{n}']) for n in range(1, 26)]
                 cards += [card(status='done', tags=['pr-99']), card(tags=['pr-98'])]
                 repo = board.gather_github('/repo', info, cards)
             lookups = [c for c in calls if c[:3] == ('gh', 'pr', 'view')]
             self.assertEqual([int(c[3]) for c in lookups], list(range(1, 21)))
             f = facts(card(status='review', tags=['pr-1']), ts=[])
-            f['repos']['/repo'] = dict(repo, train_ok=True)
+            f['repos']['/repo'] = repo
             self.assertEqual(result(f)[2][0]['column'], 'done')
 
-    def test_github_cache_cadence_expiry_and_local_train(self):
+    def test_github_cache_cadence_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             calls = []
             with patch.object(board.kanzo, 'STATE', directory / 'cards.json'), \
-                    patch.object(board, 'command', side_effect=self.github_command(calls, directory)), \
+                    patch.object(board, 'command', side_effect=self.github_command(calls)), \
                     patch.object(board.time, 'time', return_value=NOW) as clock:
                 first = board.gather_repo('/repo')
                 self.assertTrue(any(c[:3] == ('gh', 'repo', 'view') for c in calls))
                 calls.clear()
-                queue = directory / 'sid-gate/train/queue/100.req'
-                queue.parent.mkdir(parents=True)
-                queue.touch()
-                clock.return_value = NOW+20
-                self.assertEqual(board.gather_repo('/repo')['prs'][0]['phase'], 'queued')
-                self.assertFalse(any(c[0] == 'gh' for c in calls))
-                queue.unlink()
                 clock.return_value = NOW+59
-                self.assertNotIn('phase', board.gather_repo('/repo')['prs'][0])
+                self.assertEqual(board.gather_repo('/repo')['prs'], first['prs'])
+                self.assertFalse(any(c[0] == 'gh' for c in calls))
                 clock.return_value = NOW+60
                 board.gather_repo('/repo')
                 self.assertTrue(any(c[:3] == ('gh', 'pr', 'list') for c in calls))
@@ -212,14 +202,14 @@ class BoardTests(unittest.TestCase):
 
     def test_pr_selection(self):
         f = facts(ts=[])
-        f['repos']['/repo']['prs'] = [pr(number=1, state='MERGED'), pr(number=2, phase='queued'), pr(number=3)]
-        self.assertEqual(result(f)[2][0]['pr'], 3)
+        f['repos']['/repo']['prs'] = [pr(number=1, state='MERGED'), pr(number=2), pr(number=3)]
+        self.assertEqual(result(f)[2][0]['pr'], 2)
         f['repos']['/repo']['prs'] = [pr(number=1, state='CLOSED', updatedAt='a'), pr(number=2, state='CLOSED', updatedAt='b')]
         self.assertEqual(result(f)[2][0]['pr'], 2)
 
     def test_multiple_explicit_pr_links_survive_until_live(self):
         f = facts(card(tags=['pr-8', 'pr-9']), ts=[])
-        f['repos']['/repo']['prs'] = [pr(title='other'), pr(number=9, title='other', phase='queued')]
+        f['repos']['/repo']['prs'] = [pr(title='other'), pr(number=9, title='other')]
         a, s, rows, _ = result(f)
         f = apply(f, a)
         self.assertEqual(rows[0]['pr'], 8)
@@ -227,22 +217,20 @@ class BoardTests(unittest.TestCase):
         f['repos']['/repo']['prs'][0]['state'] = 'CLOSED'
         self.assertEqual(result(f, s)[2][0]['pr'], 9)
 
-    def test_train(self):
-        for phase in ('queued', 'gating', 'merging'):
-            f = facts(p=pr(phase=phase))
-            a, _, rows, _ = result(f)
-            c = apply(f, a)['cards'][0]
-            self.assertEqual(c['status'], 'deployment')
-            self.assertIn(phase, c['tags'])
-            self.assertEqual(rows[0]['now'], phase)
+    def test_open_pr_moves_to_review(self):
+        f = facts(card(status='deployment', tags=['queued', 'gating', 'merging']), ts=[])
+        actions, _, rows, _ = result(f)
+        self.assertEqual(rows[0]['column'], 'review')
+        self.assertEqual(set(apply(f, actions)['cards'][0]['tags']), {'pr-8', '<1m'})
+        self.assertEqual(result(facts(ts=[]))[2][0]['column'], 'review')
 
     def test_merged_and_live(self):
-        f = facts(p=pr(state='MERGED', mergeCommit={'oid': 'abcdef012345'}, trailer='Gate-Passed: abc lane'), ts=[])
+        f = facts(p=pr(state='MERGED', mergeCommit={'oid': 'abcdef012345'}), ts=[])
         a, s, rows, _ = result(f)
         self.assertEqual(rows[0]['column'], 'deployment')
         self.assertIn('deploying', apply(f, a)['cards'][0]['tags'])
         comments = [x['body'] for x in a if x['kind'] == 'comment']
-        self.assertEqual(comments, ['Merged #8 as abcdef01.\nGate-Passed: abc lane'])
+        self.assertEqual(comments, ['Merged #8 as abcdef01.'])
         f = apply(f, a)
         self.assertFalse(any(x['kind'] == 'comment' for x in result(f, s)[0]))
         f['repos']['/repo']['prs'][0]['live'] = 'live012345'
@@ -331,26 +319,11 @@ class BoardTests(unittest.TestCase):
         f['threads'].append(thread(title='unrelated child'))
         self.assertEqual(result(f, s, NOW+1201)[3], [])
 
-    def test_train_result_stalled(self):
+    def test_merged_pr_wakes_stalled_thread(self):
         f = facts(p=pr(state='MERGED', mergedAt=board.stamp(NOW-100)), ts=[thread(id='root', parent=None, run='failed', prs=[['owner/repo', 8]])])
         self.assertEqual(len(result(f)[3]), 1)
-        f['repos']['/repo']['prs'] = [pr(failed_at=NOW-100)]
-        self.assertEqual(len(result(f)[3]), 1)
-
-    def test_main_health(self):
-        f = facts(ts=[])
-        f['repos']['/repo']['health'] = dict(sha='bad', result='fail', lane='checks')
-        a, s, *_ = result(f)
-        self.assertEqual(len([x for x in a if x['kind'] == 'create']), 1)
-        f['cards'].append(card(key='process#99', title='Main is red: repo', status='todo'))
-        a, s, *_ = result(f, s)
-        self.assertFalse(any(x['kind'] in ('create', 'comment') for x in a))
-        f['repos']['/repo']['health']['sha'] = 'bad2'
-        a, s, *_ = result(f, s)
-        self.assertTrue(any('bad2' in x.get('body', '') for x in a))
-        f['repos']['/repo']['health'].update(sha='good', result='pass')
-        a, *_ = result(f, s)
-        self.assertEqual(apply(f, a)['cards'][1]['status'], 'done')
+        f['repos']['/repo']['prs'] = [pr()]
+        self.assertEqual(result(f)[3], [])
 
     def test_excluded_cards(self):
         for c in (card(human=True), card(status='done'), card(status='backlog')):
@@ -364,13 +337,13 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(result(apply(f, a), s)[0], [])
 
     def test_missing_sources(self):
-        f = facts(card(status='review', tags=['gating', 'codex', 'needs-you']))
+        f = facts(card(status='review', tags=['deploying', 'codex', 'needs-you']))
         f['threads'] = None
-        f['repos']['/repo'] = dict(prs=None, train_ok=False)
+        f['repos']['/repo'] = dict(prs=None)
         a, s, rows, stalled = result(f)
         c = apply(f, a)['cards'][0]
         self.assertEqual(c['status'], 'review')
-        self.assertTrue({'gating', 'codex', 'needs-you'} <= set(c['tags']))
+        self.assertTrue({'deploying', 'codex', 'needs-you'} <= set(c['tags']))
         self.assertFalse(stalled)
 
     def test_new_comment_and_time_in_column(self):
@@ -404,13 +377,13 @@ class BoardTests(unittest.TestCase):
         self.assertIn('stuck', captured[-1])
 
     def test_only_production_deployments_are_live(self):
-        info = dict(nameWithOwner='owner/repo', defaultBranchRef={'name': 'main'})
+        info = dict(nameWithOwner='owner/repo')
         for environments, expected in [([], 'done'), (['preview'], 'deployment'),
                 (['OpenEcommerce / PrOdUcTiOn'], 'done'),
                 (['preview', 'production'], 'done'), ([''], 'deployment')]:
             with self.subTest(environments=environments):
                 calls = []
-                base = self.github_command(calls, Path('/unused'))
+                base = self.github_command(calls)
                 def command(*args, **kw):
                     if args[:3] == ('gh', 'pr', 'list'):
                         return json.dumps([pr(state='MERGED', mergeCommit={'oid': 'merged'})])
@@ -423,7 +396,7 @@ class BoardTests(unittest.TestCase):
                     ancestry.return_value.returncode = 0
                     repo = board.gather_github('/repo', info, [])
                 f = facts(ts=[])
-                f['repos']['/repo'] = dict(repo, train_ok=True)
+                f['repos']['/repo'] = repo
                 actions, _, rows, _ = result(f)
                 self.assertEqual(rows[0]['column'], expected)
                 live_comments = [a for a in actions if 'Live on prod' in a.get('body', '')]
@@ -466,44 +439,6 @@ class BoardTests(unittest.TestCase):
                                     lambda batch, _: sent.extend(batch), lambda _: None)
                 self.assertEqual(sent, [action] if not change and stalled else [])
                 self.assertEqual(state['_outbox'], [])
-
-    def test_main_health_respects_backlog_and_human_but_reopens_done(self):
-        for health in ('fail', 'pass'):
-            for status, human in [('backlog', False), ('done', True), ('done', False)]:
-                with self.subTest(health=health, status=status, human=human):
-                    f = facts(card(key='process#99', title='Main is red: repo', status=status, human=human), ts=[])
-                    f['repos']['/repo']['health'] = dict(sha='bad', result=health, lane='checks')
-                    actions, *_ = result(f)
-                    if status == 'backlog' or human or health == 'pass':
-                        self.assertEqual(actions, [])
-                    else:
-                        self.assertEqual(apply(f, actions)['cards'][0]['status'], 'todo')
-
-    def test_train_read_failure_does_not_publish_partial_facts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            queue = directory / 'sid-gate/train/queue/8.req'
-            queue.parent.mkdir(parents=True)
-            queue.touch()
-            health = directory / 'sid-gate/health/head'
-            health.parent.mkdir(parents=True)
-            health.write_text('fail checks')
-            bad_health = health.with_name('unreadable')
-            bad_health.mkdir()  # A later PR's read fails after the first PR's facts were read.
-            cached = dict(name='owner/repo', prs=[pr(), pr(number=9, headRefOid='unreadable')])
-            cache = directory / ('github-' + board.digest('/repo')[:20] + '.json')
-            cache.write_text(json.dumps(dict(attempted=NOW, fetched=NOW, facts=cached)))
-            with patch.object(board.kanzo, 'STATE', directory / 'cards.json'), \
-                    patch.object(board.time, 'time', return_value=NOW), \
-                    patch.object(board, 'command', return_value=str(directory)):
-                repo = board.gather_repo('/repo')
-                self.assertFalse(repo['train_ok'])
-                self.assertFalse(any('phase' in p or 'failed_at' in p for p in repo['prs']))
-                bad_health.rmdir()
-                repo = board.gather_repo('/repo')
-                self.assertTrue(repo['train_ok'])
-                self.assertEqual(repo['prs'][0]['phase'], 'queued')
-                self.assertIn('failed_at', repo['prs'][0])
 
     def test_explicit_card_commands_wait_and_report_busy(self):
         for command in ('work', 'clear', 'shots', 'inbox', 'tick'):

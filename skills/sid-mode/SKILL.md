@@ -7,7 +7,7 @@ description: Sid's way of working. Rigorous engineering from pstack (playbooks, 
 
 **The base idea:** pstack is how we write code, tests, reviews and bug work. Council plans the work once, at the start. tstack's full send ships it autonomously. When this file and a pstack playbook disagree on how to write or review, follow pstack, apart from the role and tool mapping.
 
-Read `<sidstack>/rules.md` at the start of every task, since the operator's rules change during the day, and `<sidstack>/models.md` and `<sidstack>/docs/adapter.md` once per session. Run `<sidstack>/scripts/sid-mode.sh` at the start of each task: it prints the current arrangement (who codes, who reviews, which gate lane, whether the bot is waived), and it beats the defaults below. When the user changes the arrangement, set it there with `--note`, not in a memory note. Every model choice below comes from `models.md`; every pstack skill or playbook named here runs through the adapter. `<sidstack>` is `~/.local/share/sidstack`, `<pstack>` is `~/.local/share/pstack-src/pstack`.
+Read `<sidstack>/rules.md` at the start of every task, since the operator's rules change during the day, and `<sidstack>/models.md` and `<sidstack>/docs/adapter.md` once per session. Run `<sidstack>/scripts/sid-mode.sh` at the start of each task: it prints the current arrangement (who codes, who builds UI, and who reviews), and it beats the defaults below. When the user changes the arrangement, set it there with `--note`, not in a memory note. Every model choice below comes from `models.md`; every pstack skill or playbook named here runs through the adapter. `<sidstack>` is `~/.local/share/sidstack`, `<pstack>` is `~/.local/share/pstack-src/pstack`.
 
 ## First message on a task
 
@@ -20,7 +20,7 @@ Say in your own words what the user wants, the problem behind it, and the smalle
 - **Implementer** (Sol) writes logic: server, runtime, data and tests. One PR per brief, in a T3 worktree (`delegate_task` with `isolation: "worktree"`). Never commits or pushes. It doesn't write visible UI.
 - **Claude may edit directly** only for small fixes: review findings of a few lines, test updates, config, typos, or a fix that would cost more to brief than to make. Anything larger goes back to the implementer.
 - **Reviews** run through `review-loop`: the Composer bug pass first, then Astra reviews the committed result with its report and returns one list. Claude takes the final call on it and on slop, the builder fixes once, a behaviour change goes back to Astra, and Claude verifies each fix. Astra's approval of the head commit is the merge verdict.
-- **Two machines.** Sol builders and their test runs go to the Mac when it's linked; every other role, the merge train and Kanzo stay here. `~/.local/share/sidstack/docs/adapter.md` ("Which machine") has the rules.
+- **Two machines.** Sol builders and their test runs go to the Mac when it's linked; all other roles and Kanzo stay here. `~/.local/share/sidstack/docs/adapter.md` ("Which machine") has the rules.
 - **Every model runs as a subagent** the orchestrator starts (`delegate_task` in T3), never as a terminal command. Its title names the Kanzo card key, which is how the board follows it, and its brief starts with "Read `~/.local/share/sidstack/rules.md` first."
 - **Risky review**: one more model from another family on risky PRs (`risky review` in `models.md`). A finding blocks only when every reviewer calls it risky. No Codex bot.
 - **Council** for initial planning through `council`: seven seats for big plans, three for smaller ones (`models.md`).
@@ -53,14 +53,14 @@ From sidstack (these replace pstack's babysit, shipping, autopilot, orchestrate 
 
 No playbook fits, or the work is large and cross-cutting → `figure-it-out`.
 
-## Gates (every PR)
+## Shipping a PR
 
-1. The builder's own checks, run once: affected tests through the repo's runner, typecheck, lint, with no new failures against main, pasted in `## Proof` with the commit. Claude reads that output and reruns a check only when a finding or a later change needs it.
+1. The builder's own checks, run once: affected tests through the repo's runner, typecheck and lint for touched packages, with no new failures against main, pasted in `## Proof` with the commit. Claude reads that output and reruns a check only when a finding or a later change needs it.
 2. Open the PR early (`file-pr`), naming the card key in its body, and link it in T3, so reviews cover a commit and their results can be recorded.
 3. `no-comments` and a slop pass, then `review-loop`: bug pass, then Astra; Claude takes the final call, the builder fixes once, behaviour changes go back to Astra, Claude verifies each fix. Decline nits with a reason. Work that doesn't earn its place gets scrapped, not patched.
 4. Behavioural verification before merge: covering tests with pass counts; for UI, the app in a browser and a screenshot. Green mocked tests alone are not proof. The author doesn't verify its own work. It goes in the PR's `## Proof` section, naming the commit it covers.
 5. Risky PRs get one more model (see `full-send` step 6); fix real P0/P1 and real P2 bug findings, resolve the rest with a reason.
-6. `sid-merge.sh <pr>`: checks the PR body (`## Proof` names the head commit, `## Review` ends with a last non-empty line of `Approved-Head: <sha> (<who>)` (12+ hex characters, e.g. `Approved-Head: d381a62361f3 (Astra)`) naming the exact head commit and approvers), then queues the PR for the merge train. The train gates every queued PR together on the latest main, once, with the repo's `.sidstack/gate.sh` (which picks the fast or full lane and must include tests), squash-merges them in order, and removes the worktree and branch. Never merge any other way: "skip gates" means `sid-mode.sh set lane fast`.
+6. Confirm `## Proof` and the reviewer’s `Approved-Head: <sha> (<who>)` in `## Review` cover the current head. Once the orchestrator agrees, merge with `gh pr merge <pr> --squash --delete-branch`.
 7. Check the change on prod once deployed, in the browser, signed in. Say what was not checked live.
 
 Don't put `## Review` in examples or lone backticks before the trailer; the check fails closed on them.

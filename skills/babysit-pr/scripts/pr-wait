@@ -10,7 +10,7 @@ Progress and errors that do not end the run go to stderr.
 
 --until
   green       required checks passed on the current head (every CI check when
-              the base branch requires none)
+              the base branch requires none; an empty list can be green)
   ready      green, Greptile or Macroscope reviewed the current head, and no
               review thread is unresolved (default)
   any-change  stop after the first poll that prints an event
@@ -351,8 +351,8 @@ class Watcher:
         base = pr["baseRefName"]
         if self.required is None:
             self.required = required_checks(self.repo, base)
-            gate = ", ".join(sorted(self.required)) or "none set, so every CI check gates"
-            log(f"watching {self.repo}#{self.pr} until {self.until}; required checks: {gate}")
+            required = ", ".join(sorted(self.required)) or "none configured; watching CI checks"
+            log(f"watching {self.repo}#{self.pr} until {self.until}; required checks: {required}")
         checks = self.fetch_checks()
         head = pr["headRefOid"]
         short = head[:7]
@@ -362,29 +362,28 @@ class Watcher:
         threads = pr["reviewThreads"]["nodes"]
         self.events = 0
 
-        # Required checks. With no required checks configured, every CI check
-        # gates except the review bots' own checks.
-        gate = self.required or {name for name in checks if not bot_name(name)}
+        # Fall back to CI checks when the base requires none.
+        ci_checks = self.required or {name for name in checks if not bot_name(name)}
         label = "required check" if self.required else "check"
 
         def bucket(name: str) -> str:
             return checks[name]["bucket"] if name in checks else "pending"
 
         fail_lines: list[str] = []
-        for name in sorted(gate):
+        for name in sorted(ci_checks):
             if bucket(name) in FAILED:
                 link = checks[name]["link"]
                 fail_lines.append(f"{label} failed: {name} {link}")
                 self.emit(f"fail:{head}:{name}:{link}", fail_lines[-1])
         watched = {name: c for name, c in checks.items() if bot_name(name) not in ADVISORY_BOTS}
-        gate_done = bool(gate) and all(bucket(n) != "pending" for n in gate)
-        all_done = gate_done and all(c["bucket"] != "pending" for c in watched.values())
+        ci_done = all(bucket(n) != "pending" for n in ci_checks)
+        all_done = ci_done and all(c["bucket"] != "pending" for c in watched.values())
         # Checks appear a few seconds after a push. Two identical polls in a row
         # guard against calling a half-registered set of checks finished.
         snapshot = sorted((name, c["bucket"]) for name, c in watched.items())
         stable = snapshot == self.prev_snapshot
         self.prev_snapshot = snapshot
-        green = gate_done and stable and not fail_lines
+        green = ci_done and stable and not fail_lines
 
         # People and bots talking. Edits are never events.
         for comment in comments:

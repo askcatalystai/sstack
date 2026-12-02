@@ -25,7 +25,7 @@ branch conflicts.
   child task (a reviewer, a Sol round, any `delegate_task` child), never call
   `watch_pull_request`. The parent owns the PR. Do not watch PRs you are not
   working on.
-- **A wake is news, not a merge decision.** Check the merge gate yourself.
+- **After a wake, check proof and review on the current head.**
 - **Unwatch when you hand off.** A watched thread stays in Working and out of
   the user's inbox. When you stop (ready, blocked, or asking the user a question),
   call `unwatch_pull_request` first. A merge or close ends the watch on its
@@ -50,8 +50,8 @@ unresolved threads, PR closed), and 2 on bad input.
 
 - `ready` (default): required checks green, Greptile or Macroscope reviewed the
   head, and no unresolved threads. Use this to babysit.
-- `green`: required checks only. Use it when the repo has no Greptile or
-  Macroscope.
+- `green`: CI checks only. Use it when the repo has no Greptile or
+  Macroscope. If no checks are configured or reported, it exits after the check list stabilizes.
 - `any-change`: exit on the first event.
 
 In Claude Code, run it with the Monitor tool (`timeout_ms: 3600000`), so each
@@ -111,11 +111,11 @@ before you call the PR ready.
 If an overlapping PR makes this one obsolete, stop monitoring, report it to the
 user, and ask before closing the PR unless closure was explicitly authorized.
 
-If nothing has changed, stay quiet rather than posting filler comments. Stop
-when `pr-wait` exits 0, or in T3 Code when the merge gate passes on the latest
-head. Merge only when the user explicitly requested it;
-otherwise report that the PR is ready. Right before a merge, run `git fetch` and
-check the PR again. Never merge when it is BEHIND or DIRTY, or when base commits
-that landed after the last green run touch this PR's files. Rebase, push, and
-wait for green again if the repo has CI checks; if it has none, rerun its local
-checks and renew `## Proof` instead, since nothing will turn green.
+Check `## Proof` and the reviewer’s approval against the latest head when
+the watcher finishes. Fetch the base and confirm that GitHub reports the PR
+mergeable and any required checks are green. If the branch needs an update,
+push the new head with fresh proof and review.
+
+When the user authorized merging and the orchestrator agrees, run
+`gh pr merge <pr> --squash --delete-branch`. Otherwise report readiness and
+leave the PR open.

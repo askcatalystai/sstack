@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive Kanzo progress from local workers, PRs, train and deployment facts.
+"""Derive Kanzo progress from local workers, PRs and deployment facts.
 
 board.json is a list of {workspace, repo} and/or {project, repo} mappings.
 --config selects another file. Dry runs never write board or watchdog state.
@@ -10,7 +10,6 @@ import copy
 import datetime as dt
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -22,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 import kanzo_client as kanzo
 
 ACTIVE = ('doing', 'review', 'deployment')
-DERIVED = {'queued', 'gating', 'merging', 'deploying', 'scrapped', 'needs-you', 'stale'}
+RETIRED_TAGS = {'queued', 'gating', 'merging'}
+DERIVED = RETIRED_TAGS | {'deploying', 'scrapped', 'needs-you', 'stale'}
 
 
 def seconds(value):
@@ -69,15 +69,14 @@ def choose_pr(card, prs):
                token(card['key'], ' '.join(p.get(k, '') or '' for k in ('title', 'headRefName'))) or
                body_declares(card['key'], p.get('body') or '')]
     opens = [p for p in matches if p['state'] == 'OPEN']
-    # An unqueued open PR still needs review; a train member is further along.
-    return (min(opens, key=lambda p: (p.get('phase') in ('queued', 'gating', 'merging'), p['number']))
+    return (min(opens, key=lambda p: p['number'])
             if opens else max(matches, key=lambda p: p.get('updatedAt', ''), default=None))
 
 
 def reconcile(facts, previous, now):
     """Pure reconciliation: return board actions, next state, status rows, stalled roots.
 
-    Per-repo PR/train/deploy failures retain the affected tags and columns. Unknown
+    Per-repo PR and deployment failures retain the affected tags and columns. Unknown
     T3 data cannot remove needs-you/worker tags or declare a card/thread idle.
     """
     state = copy.deepcopy(previous)
@@ -92,7 +91,7 @@ def reconcile(facts, previous, now):
             continue
         rec = state.setdefault(key, {})
         old_tags = card.get('tags', [])
-        tags = [x for x in old_tags if x != 'stale']
+        tags = [x for x in old_tags if x != 'stale' and x not in RETIRED_TAGS]
         status = card['status']
         repo = facts.get('repos', {}).get(card.get('repo'), {})
         prs = repo.get('prs')
@@ -130,17 +129,11 @@ def reconcile(facts, previous, now):
         comments = []
         if pr:
             tags = tags + [f"pr-{pr['number']}"]
-            if repo.get('train_ok'):
-                tags = [x for x in tags if x not in ('queued', 'gating', 'merging')]
-                if pr.get('phase'):
-                    status, what = 'deployment', pr['phase']
-                    tags.append(pr['phase'])
             if pr['state'] == 'MERGED':
                 status, what = 'deployment', 'deploying'
                 tags = [x for x in tags if x not in DERIVED] + ['deploying']
                 sha = (pr.get('mergeCommit') or {}).get('oid', '')
-                comments.append((f"merged:{pr['number']}:{sha}", f"Merged #{pr['number']} as {sha[:8]}." +
-                                 ('\n' + pr['trailer'] if pr.get('trailer') else '')))
+                comments.append((f"merged:{pr['number']}:{sha}", f"Merged #{pr['number']} as {sha[:8]}."))
                 if pr.get('live'):
                     status, what = 'done', 'live'
                     tags = [f"pr-{pr['number']}"]
@@ -151,14 +144,15 @@ def reconcile(facts, previous, now):
                 status = card['status']
                 tags = [x for x in tags if x not in ('deploying', 'scrapped')] + ['scrapped']
                 comments.append((f"closed:{pr['number']}", f"Closed #{pr['number']} without merging."))
-            else:
+            elif pr['state'] == 'OPEN':
+                status = 'review'
                 tags = [x for x in tags if x not in ('deploying', 'scrapped')]
         # Changes in real facts reset idle; elapsed/derived tags do not.
         fingerprint = digest([card['status'], [x for x in old_tags if x not in DERIVED and
                              not kanzo.ELAPSED.match(x) and not x.startswith('idle ')],
                              card.get('comments', []), pr, [(t['id'], t.get('run'), t.get('activity'))
                                                           for t in threads or [] if token(key, t['title'])]])
-        complete = threads is not None and prs is not None and repo.get('train_ok')
+        complete = threads is not None and prs is not None
         if complete:
             if rec.get('fingerprint') != fingerprint:
                 rec.update(fingerprint=fingerprint, changed=now)
@@ -166,7 +160,7 @@ def reconcile(facts, previous, now):
             tags = [x for x in tags if not x.startswith('idle ')]
             if ((status in ('doing', 'review') or
                     status == 'deployment' and pr and pr['state'] != 'MERGED') and not running and
-                    not (pr or {}).get('phase') and now - rec['changed'] >= 1200):
+                    now - rec['changed'] >= 1200):
                 what = 'idle ' + age(stamp(rec['changed']), now)
                 tags.append(what)
                 if owner:
@@ -196,27 +190,6 @@ def reconcile(facts, previous, now):
                 posted.append(event)
         rows.append({'key': key, 'column': status, 'now': what or '-', 'pr': pr['number'] if pr else '-', 'owner': owner or '-'})
 
-    for path, repo in facts.get('repos', {}).items():
-        health = repo.get('health')
-        if not health or 'process' not in facts.get('projects', []):
-            continue
-        title = 'Main is red: ' + repo['name'].split('/')[-1]
-        existing = next((c for c in facts['cards'] if c.get('title') == title and c['key'].startswith('process#')), None)
-        if existing and (existing.get('human') or existing['status'] == 'backlog'):
-            continue
-        marker = '_health:' + path
-        if health['result'] == 'fail':
-            if not existing:
-                actions.append({'kind': 'create', 'title': title, 'body': f"Main {health['sha']} failed {health['lane']}.", 'health_marker': marker, 'health_sha': health['sha']})
-            else:
-                if existing['status'] != 'todo':
-                    actions.append({'kind': 'update', 'key': existing['key'], 'fields': {'status': 'todo'}})
-                if state.get(marker) != health['sha']:
-                    actions.append({'kind': 'comment', 'key': existing['key'], 'body': f"Main {health['sha']} failed {health['lane']}.", 'health_marker': marker, 'health_sha': health['sha']})
-            state[marker] = health['sha']
-        elif existing and existing['status'] != 'done':
-            actions.append({'kind': 'update', 'key': existing['key'], 'fields': {'status': 'done'}})
-
     stalled = []
     for thread in threads or []:
         tid = thread['id']
@@ -227,9 +200,8 @@ def reconcile(facts, previous, now):
         for repo in facts.get('repos', {}).values():
             for pr in repo.get('prs') or []:
                 if ([repo.get('name'), pr['number']] in thread.get('prs', []) and
-                        ((pr['state'] == 'MERGED' and seconds(pr.get('mergedAt')) > thread.get('activity', 0)) or
-                         (pr.get('failed_at', 0) > thread.get('activity', 0)))):
-                    reasons.append(('', f"PR #{pr['number']} train result is {'merged' if pr['state'] == 'MERGED' else 'failed'}", digest(pr)))
+                        pr['state'] == 'MERGED' and seconds(pr.get('mergedAt')) > thread.get('activity', 0)):
+                    reasons.append(('', f"PR #{pr['number']} merged", digest(pr)))
         if reasons:
             stalled.append({'thread': tid, 'reason': '; '.join(r[1] for r in reasons),
                             'cards': [r[0] for r in reasons if r[0]], 'signature': digest(reasons),
@@ -299,8 +271,6 @@ def gather_threads():
     return result
 
 
-from train_landing import overlay as overlay_landing
-
 PR_FIELDS = 'number,state,title,body,headRefName,headRefOid,mergedAt,mergeCommit,closedAt,updatedAt'
 
 
@@ -317,12 +287,6 @@ def gather_github(path, info, cards):
     for number in missing[:20]:
         prs.append(json.loads(command('gh', 'pr', 'view', str(number), '--repo', name,
                                       '--json', PR_FIELDS, cwd=path)))
-    branch = info['defaultBranchRef']['name']
-    if any(p['state'] != 'MERGED' for p in prs):
-        command('git', 'fetch', '--quiet', 'origin', branch, cwd=path)
-        common = command('git', 'rev-parse', '--path-format=absolute', '--git-common-dir', cwd=path)
-        for pr in prs:
-            overlay_landing(path, pr, branch, common)
     def deployments():
         deploys = json.loads(command('gh', 'api', f'repos/{name}/deployments?per_page=20', cwd=path))
         repo['no_deploy'] = not deploys
@@ -348,25 +312,19 @@ def gather_github(path, info, cards):
                     if check.returncode == 0:
                         pr['live'] = live
     deployments()
-    for pr in prs or []:
-        sha = (pr.get('mergeCommit') or {}).get('oid')
-        if sha:
-            message = attempt(name + ' merge trailer', lambda: command('git', 'show', '-s', '--format=%B', sha, cwd=path))
-            pr['trailer'] = next((l for l in (message or '').splitlines() if l.startswith('Gate-Passed:')), '')
-    branch = info['defaultBranchRef']['name']
-    repo['main_sha'] = command('git', 'ls-remote', 'origin', 'refs/heads/' + branch, cwd=path).split()[0]
     return repo
 
 
 def gather_repo(path, cards=()):
-    cache_file = kanzo.STATE.parent / ('github-' + digest(path)[:20] + '.json')
+    # Older caches can contain synthesized PR states. Start from GitHub's state.
+    cache_file = kanzo.STATE.parent / ('github-prs-' + digest(path)[:20] + '.json')
     cache = json.loads(cache_file.read_text()) if cache_file.exists() else {}
     now = time.time()
     if now - cache.get('attempted', 0) >= 60:
         cache['attempted'] = now
         if not cache.get('info'):
             cache['info'] = attempt(path + ' repo', lambda: json.loads(command(
-                'gh', 'repo', 'view', '--json', 'nameWithOwner,defaultBranchRef', cwd=path)))
+                'gh', 'repo', 'view', '--json', 'nameWithOwner', cwd=path)))
         if cache.get('info'):
             fresh = attempt(path + ' GitHub', lambda: gather_github(path, cache['info'], cards))
             if fresh is not None:
@@ -379,46 +337,15 @@ def gather_repo(path, cards=()):
     repo = copy.deepcopy(cache.get('facts', {})) if now - cache.get('fetched', 0) <= 600 else {}
     repo.setdefault('name', (cache.get('info') or {}).get('nameWithOwner', path))
     repo.setdefault('prs', None)
-    prs = repo['prs']
-    common = Path(command('git', 'rev-parse', '--git-common-dir', cwd=path))
-    if not common.is_absolute():
-        common = Path(path) / common
-    gate = common / 'sid-gate'
-    def train():
-        value = json.loads((gate / 'train/state.json').read_text()) if (gate / 'train/state.json').exists() else {}
-        updates = []
-        for pr in prs or []:
-            fields = {}
-            n = pr['number']
-            if n in value.get('members', []) and value.get('phase') in ('gating', 'merging'):
-                fields['phase'] = value['phase']
-            elif (gate / f'train/queue/{n}.req').exists():
-                fields['phase'] = 'queued'
-            h = gate / 'health' / pr['headRefOid']
-            if h.exists() and h.read_text().startswith('fail '):
-                fields['failed_at'] = h.stat().st_mtime
-            updates.append((pr, fields))
-        for pr, fields in updates:
-            pr.update(fields)
-        return True
-    repo['train_ok'] = bool(attempt(repo['name'] + ' train', train))
-    def health():
-        sha = repo.get('main_sha')
-        file = gate / 'health' / sha if sha else None
-        if file and file.exists():
-            result, lane = file.read_text().splitlines()[0].split(maxsplit=1)
-            return dict(sha=sha, result=result, lane=lane)
-    repo['health'] = attempt(repo['name'] + ' health', health)
     return repo
 
 
 def gather(config):
     data = attempt('Kanzo', kanzo.export)
-    facts = {'cards': [], 'projects': [], 'repos': {}, 'threads': attempt('T3', gather_threads)}
+    facts = {'cards': [], 'repos': {}, 'threads': attempt('T3', gather_threads)}
     paths = {str(Path(c['repo']).expanduser()) for c in config if c.get('repo')}
     for project in (data or {}).get('projects', []):
         slug = project['slug']
-        facts['projects'].append(slug)
         mapping = next((c for c in config if c.get('project') == slug), None)
         if mapping is None:
             mapping = next((c for c in config if c.get('workspace') == project['workspace'] and not c.get('project')), {})
@@ -451,8 +378,6 @@ def apply(actions, facts):
             kanzo.update(action['key'], **action['fields'])
         elif kind == 'comment':
             kanzo.call('add_comment', id=action['key'], body=action['body'], author='sid-board')
-        elif kind == 'create':
-            kanzo.call('create_task', project='process', title=action['title'], description=action['body'], status='todo')
         elif kind == 'nudge':
             command(str(Path('~/.t3/bin/t3').expanduser()), 'thread', 'send', action['thread'], action['body'])
         elif kind == 'stuck':
@@ -499,7 +424,7 @@ def main():
         elif args.command == 'nudge':
             actions = []
     if args.dry_run:
-        outbox = previous.get('_outbox', [])
+        outbox = [a for a in previous.get('_outbox', []) if 'health_marker' not in a]
         actions = outbox + [a for a in actions if a not in outbox]
         for action in actions:
             print(json.dumps(action, ensure_ascii=False))
@@ -518,12 +443,7 @@ def apply_actions(actions, facts, previous, state, stalled, transport=None, save
             record['posted'] = list(previous.get(key, {}).get('posted', []))
     planned_nudges = state.pop('_nudges', {})
     state['_nudges'] = copy.deepcopy(previous.get('_nudges', {}))
-    for marker in [k for k in state if k.startswith('_health:')]:
-        if marker in previous:
-            state[marker] = previous[marker]
-        else:
-            del state[marker]
-    outbox = list(previous.get('_outbox', []))
+    outbox = [a for a in previous.get('_outbox', []) if 'health_marker' not in a]
     actions = outbox + [a for a in actions if a not in outbox]
     state['_outbox'] = []
     failures = False
@@ -550,8 +470,6 @@ def apply_actions(actions, facts, previous, state, stalled, transport=None, save
             if action['kind'] in ('comment', 'stuck') and action not in state['_outbox']:
                 state['_outbox'].append(action)
             continue
-        if action.get('health_marker'):
-            state[action['health_marker']] = action['health_sha']
         if action.get('event'):
             state[action['key']].setdefault('posted', []).append(action['event'])
         if action['kind'] == 'nudge':

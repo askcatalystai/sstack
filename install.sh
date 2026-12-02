@@ -44,25 +44,32 @@ if hooks=$(git -C "$S" rev-parse --path-format=absolute --git-common-dir 2>/dev/
 fi
 # The board is built from kanzo/ here, only when that source has changed.
 if command -v cargo >/dev/null 2>&1; then "$S/scripts/kanzo-install.sh" || echo "kanzo: install failed; rerun install.sh"; else echo "skipped kanzo build: no cargo"; fi
-# The merge train and health runs start as systemd units, which don't inherit this shell's PATH (pnpm, node, bun, gh).
+# Maintenance services start under systemd and need the user's tool paths.
 mkdir -p "$HOME/.config/sidstack"
-# Only from a shell that has the tools the gates need: a rerun from a bare shell must not break the timer.
-missing=$(for tool in git gh node pnpm; do command -v "$tool" >/dev/null 2>&1 || printf '%s ' "$tool"; done)
+# Keep the saved PATH when reinstalling from a shell without Docker.
+missing=$(for tool in docker python3; do command -v "$tool" >/dev/null 2>&1 || printf '%s ' "$tool"; done)
 if [ -z "$missing" ]; then
   escaped=$(printf '%s' "$PATH" | sed 's/[\\"]/\\&/g')
   printf 'PATH="%s"\n' "$escaped" > "$HOME/.config/sidstack/env.tmp" && mv "$HOME/.config/sidstack/env.tmp" "$HOME/.config/sidstack/env"
 else
   echo "kept ~/.config/sidstack/env: this shell has no ${missing% }; rerun install.sh from your usual shell"
 fi
-# sid-health checks main in each repo listed here; add a repo's path to include it.
-[ -f "$HOME/.config/sidstack/repos" ] || printf '%s\n' "$S" > "$HOME/.config/sidstack/repos"
+unit_dir=$HOME/.config/systemd/user
+retired_unit='sid-'health
+if [ -e "$unit_dir/$retired_unit.timer" ] || [ -e "$unit_dir/$retired_unit.service" ] ||
+   [ -L "$unit_dir/timers.target.wants/$retired_unit.timer" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now "$retired_unit.timer" >/dev/null 2>&1 || true
+    systemctl --user stop "$retired_unit.service" >/dev/null 2>&1 || true
+  fi
+  rm -f "$unit_dir/$retired_unit.timer" "$unit_dir/$retired_unit.service" \
+    "$unit_dir/timers.target.wants/$retired_unit.timer"
+fi
 if command -v systemctl >/dev/null 2>&1; then
-  mkdir -p "$HOME/.config/systemd/user"
-  cp "$S"/systemd/sid-health.service "$S"/systemd/sid-health.timer "$HOME/.config/systemd/user/"
-  { systemctl --user daemon-reload && systemctl --user enable --now sid-health.timer >/dev/null 2>&1; } || echo "health timer: not enabled; check systemctl --user status sid-health.timer"
-  cp "$S"/systemd/sid-docker-clean.service "$S"/systemd/sid-docker-clean.timer "$HOME/.config/systemd/user/"
+  mkdir -p "$unit_dir"
+  cp "$S"/systemd/sid-docker-clean.service "$S"/systemd/sid-docker-clean.timer "$unit_dir/"
   { systemctl --user daemon-reload && systemctl --user enable --now sid-docker-clean.timer >/dev/null 2>&1; } || echo "docker cleanup timer: not enabled; check systemctl --user status sid-docker-clean.timer"
-  cp "$S"/systemd/sid-mcp-reap.service "$S"/systemd/sid-mcp-reap.timer "$HOME/.config/systemd/user/"
+  cp "$S"/systemd/sid-mcp-reap.service "$S"/systemd/sid-mcp-reap.timer "$unit_dir/"
   { systemctl --user daemon-reload && systemctl --user enable --now sid-mcp-reap.timer >/dev/null 2>&1; } || echo "MCP reaper timer: not enabled; check systemctl --user status sid-mcp-reap.timer"
 fi
 # Kanzo card tags refresh on a timer.
