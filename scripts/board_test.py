@@ -173,17 +173,18 @@ class BoardTests(unittest.TestCase):
             head, other = 'b' * 40, 'c' * 40
             landed = clone / '.git' / 'sid-gate' / 'train' / 'landed'
             landed.mkdir(parents=True)
-            records = {7: on_main, 10: on_main, 11: on_main, 12: local_only}
+            records = {7: on_main, 10: on_main, 11: on_main, 12: local_only, 13: on_main}
             for n, oid in records.items():
                 (landed / f'{n}.json').write_text(json.dumps({'oid': oid, 'head': head,
-                                                              'date': '2026-11-29T10:00:00+05:30'}))
+                    'date': 'unknown' if n == 13 else '2026-11-29T10:00:00+05:30'}))
             (landed / '9.json').write_text('not json')
             listed = [pr(number=7, state='CLOSED', headRefOid=head, closedAt='2026-12-01T00:00:00Z'),
                       pr(number=8, state='CLOSED', headRefOid=head),
                       pr(number=9, state='CLOSED', headRefOid=head),
                       pr(number=10, state='OPEN', headRefOid=head),
                       pr(number=11, state='CLOSED', headRefOid=other),
-                      pr(number=12, state='CLOSED', headRefOid=head)]
+                      pr(number=12, state='CLOSED', headRefOid=head),
+                      pr(number=13, state='CLOSED', headRefOid=head, closedAt='2026-12-01T00:00:00Z')]
             def command(*args, **kw):
                 if args[:3] == ('gh', 'pr', 'list'):
                     return json.dumps(listed)
@@ -194,8 +195,10 @@ class BoardTests(unittest.TestCase):
                 repo = board.gather_github(str(linked), dict(nameWithOwner='owner/repo'), [])
         states = {p['number']: (p['state'], (p.get('mergeCommit') or {}).get('oid')) for p in repo['prs']}
         self.assertEqual(states, {7: ('MERGED', on_main), 8: ('CLOSED', None), 9: ('CLOSED', None),
-                                  10: ('OPEN', None), 11: ('CLOSED', None), 12: ('CLOSED', None)})
-        self.assertEqual(repo['prs'][0]['mergedAt'], '2026-11-29T10:00:00+05:30')
+                                  10: ('OPEN', None), 11: ('CLOSED', None), 12: ('CLOSED', None),
+                                  13: ('MERGED', on_main)})
+        merged_at = {p['number']: p.get('mergedAt') for p in repo['prs']}
+        self.assertEqual((merged_at[7], merged_at[13]), ('2026-11-29T10:00:00+05:30', '2026-12-01T00:00:00Z'))
         f = facts(card(status='deployment', tags=['pr-7']), ts=[])
         f['repos']['/repo'] = {**repo, 'prs': [p for p in repo['prs'] if p['number'] == 7]}
         self.assertEqual(result(f)[2][0]['column'], 'done')

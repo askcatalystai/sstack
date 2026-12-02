@@ -300,7 +300,11 @@ def train_landings(path):
         except (OSError, ValueError, AttributeError):
             continue
         if all(isinstance(v, str) and re.fullmatch(r'[0-9a-f]{40}', v) for v in (sha, head)):
-            landed[number] = (sha, head, date if isinstance(date, str) else None)
+            try:
+                seconds(date)
+            except (TypeError, ValueError, AttributeError):
+                date = None
+            landed[number] = (sha, head, date)
     return landed
 
 
