@@ -296,6 +296,18 @@ def gather_github(path, info, cards):
     for number in missing[:20]:
         prs.append(json.loads(command('gh', 'pr', 'view', str(number), '--repo', name,
                                       '--json', PR_FIELDS, cwd=path)))
+    # The retired merge train pushed squash commits to main and then closed the PR,
+    # so GitHub reports those PRs as CLOSED. A "(#N)" commit on main means N landed.
+    landed = {}
+    for line in command('git', 'log', '--format=%H %s', '-n', '2000', 'origin/HEAD', cwd=path).splitlines():
+        sha, _, subject = line.partition(' ')
+        match = re.search(r'\(#(\d+)\)$', subject)
+        if match:
+            landed.setdefault(int(match.group(1)), sha)
+    for pr in prs:
+        if pr['state'] == 'CLOSED' and pr['number'] in landed:
+            pr.update(state='MERGED', mergeCommit={'oid': landed[pr['number']]},
+                      mergedAt=pr.get('mergedAt') or pr.get('closedAt'))
     def deployments():
         deploys = json.loads(command('gh', 'api', f'repos/{name}/deployments?per_page=20', cwd=path))
         repo['no_deploy'] = not deploys

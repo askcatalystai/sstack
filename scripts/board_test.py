@@ -152,6 +152,24 @@ class BoardTests(unittest.TestCase):
             f['repos']['/repo'] = repo
             self.assertEqual(result(f)[2][0]['column'], 'done')
 
+    def test_train_landed_closed_pr_counts_as_merged(self):
+        def command(*args, **kw):
+            if args[:3] == ('gh', 'pr', 'list'):
+                return json.dumps([pr(number=7, state='CLOSED', closedAt='2026-11-29T23:27:27Z'),
+                                   pr(number=8, state='CLOSED')])
+            if args[:2] == ('git', 'log'):
+                return 'aaa111 uiux#1: landed by the train (#7)\nbbb222 unrelated (#70)'
+            if args[:2] == ('gh', 'api'):
+                return '[]'
+            return ''
+        with patch.object(board, 'command', side_effect=command):
+            repo = board.gather_github('/repo', dict(nameWithOwner='owner/repo'), [])
+        states = {p['number']: (p['state'], (p.get('mergeCommit') or {}).get('oid')) for p in repo['prs']}
+        self.assertEqual(states, {7: ('MERGED', 'aaa111'), 8: ('CLOSED', None)})
+        f = facts(card(status='deployment', tags=['pr-7']), ts=[])
+        f['repos']['/repo'] = repo
+        self.assertEqual(result(f)[2][0]['column'], 'done')
+
     def test_github_cache_cadence_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
