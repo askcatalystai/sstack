@@ -153,19 +153,23 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(result(f)[2][0]['column'], 'done')
 
     def test_train_landed_closed_pr_counts_as_merged(self):
-        def command(*args, **kw):
-            if args[:3] == ('gh', 'pr', 'list'):
-                return json.dumps([pr(number=7, state='CLOSED', closedAt='2026-11-29T23:27:27Z'),
-                                   pr(number=8, state='CLOSED')])
-            if args[:2] == ('git', 'log'):
-                return 'aaa111 uiux#1: landed by the train (#7)\nbbb222 unrelated (#70)'
-            if args[:2] == ('gh', 'api'):
-                return '[]'
-            return ''
-        with patch.object(board, 'command', side_effect=command):
-            repo = board.gather_github('/repo', dict(nameWithOwner='owner/repo'), [])
+        sha = 'a' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            landed = Path(tmp, '.git', 'sid-gate', 'train', 'landed')
+            landed.mkdir(parents=True)
+            (landed / '7.json').write_text(json.dumps({'oid': sha}))
+            (landed / '9.json').write_text('not json')
+            def command(*args, **kw):
+                if args[:3] == ('gh', 'pr', 'list'):
+                    return json.dumps([pr(number=n, state='CLOSED', closedAt='2026-11-29T23:27:27Z')
+                                       for n in (7, 8, 9)])
+                if args[:2] == ('gh', 'api'):
+                    return '[]'
+                return ''
+            with patch.object(board, 'command', side_effect=command):
+                repo = board.gather_github(tmp, dict(nameWithOwner='owner/repo'), [])
         states = {p['number']: (p['state'], (p.get('mergeCommit') or {}).get('oid')) for p in repo['prs']}
-        self.assertEqual(states, {7: ('MERGED', 'aaa111'), 8: ('CLOSED', None)})
+        self.assertEqual(states, {7: ('MERGED', sha), 8: ('CLOSED', None), 9: ('CLOSED', None)})
         f = facts(card(status='deployment', tags=['pr-7']), ts=[])
         f['repos']['/repo'] = repo
         self.assertEqual(result(f)[2][0]['column'], 'done')

@@ -280,6 +280,20 @@ def gather_threads():
     return result
 
 
+def train_landings(path):
+    landed = {}
+    folder = Path(path).expanduser() / '.git' / 'sid-gate' / 'train' / 'landed'
+    for record in sorted(folder.glob('*.json')) if folder.is_dir() else []:
+        try:
+            sha = json.loads(record.read_text()).get('oid')
+            number = int(record.stem)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha):
+            landed[number] = sha
+    return landed
+
+
 PR_FIELDS = 'number,state,title,body,headRefName,headRefOid,mergedAt,mergeCommit,closedAt,createdAt,updatedAt'
 
 
@@ -296,14 +310,9 @@ def gather_github(path, info, cards):
     for number in missing[:20]:
         prs.append(json.loads(command('gh', 'pr', 'view', str(number), '--repo', name,
                                       '--json', PR_FIELDS, cwd=path)))
-    # The retired merge train pushed squash commits to main and then closed the PR,
-    # so GitHub reports those PRs as CLOSED. A "(#N)" commit on main means N landed.
-    landed = {}
-    for line in command('git', 'log', '--format=%H %s', '-n', '2000', 'origin/HEAD', cwd=path).splitlines():
-        sha, _, subject = line.partition(' ')
-        match = re.search(r'\(#(\d+)\)$', subject)
-        if match:
-            landed.setdefault(int(match.group(1)), sha)
+    # The retired merge train pushed to main and closed each PR, so GitHub reports
+    # them as CLOSED. Its per-PR landing records name the commit that landed.
+    landed = train_landings(path)
     for pr in prs:
         if pr['state'] == 'CLOSED' and pr['number'] in landed:
             pr.update(state='MERGED', mergeCommit={'oid': landed[pr['number']]},
