@@ -99,7 +99,7 @@ Kanzo is the source of truth, not a file. Where the project has no board, ask.
 Follow `full-send` for each PR. The builder records covering tests and typechecks
 in `## Proof`. Run the bug pass, get Astra’s approval of the head, and confirm
 readiness with the orchestrator. Squash-merge with
-`gh pr merge <pr> --squash --delete-branch`, then check the deployment.
+`gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`, then check the deployment.
 Inside a phase, PRs that touch disjoint
 files run in parallel, each in its own worktree. Each brief carries the card in
 full: read it, check its line numbers, and check history before undoing a

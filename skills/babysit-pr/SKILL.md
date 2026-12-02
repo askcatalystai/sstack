@@ -117,5 +117,5 @@ mergeable and any required checks are green. If the branch needs an update,
 push the new head with fresh proof and review.
 
 When the user authorized merging and the orchestrator agrees, run
-`gh pr merge <pr> --squash --delete-branch`. Otherwise report readiness and
+`gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`. Otherwise report readiness and
 leave the PR open.

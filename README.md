@@ -51,7 +51,7 @@ and `scripts/upstream-check.sh` for upstream change reports.
 
 ## How sstack itself ships
 
-Open a PR from a worktree. Run `scripts/check.sh` and put its output and the head commit in `## Proof`. After the bug pass, the reviewer approves the head and the orchestrator makes the final call. Merge with `gh pr merge <pr> --squash --delete-branch`. Then update the installed checkout with `git -C ~/.local/share/sidstack pull --ff-only`.
+Open a PR from a worktree. Run `scripts/check.sh` and put its output and the head commit in `## Proof`. After the bug pass, the reviewer approves the head and the orchestrator makes the final call. Merge with `gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`. Then update the installed checkout with `git -C ~/.local/share/sidstack pull --ff-only`.
 
 `install.sh` installs a hook that refuses a direct push to main unless the change is limited to `models.md`, `rules.md`, or both.
 

@@ -60,10 +60,9 @@ No playbook fits, or the work is large and cross-cutting → `figure-it-out`.
 3. `no-comments` and a slop pass, then `review-loop`: bug pass, then Astra; Claude takes the final call, the builder fixes once, behaviour changes go back to Astra, Claude verifies each fix. Decline nits with a reason. Work that doesn't earn its place gets scrapped, not patched.
 4. Behavioural verification before merge: covering tests with pass counts; for UI, the app in a browser and a screenshot. Green mocked tests alone are not proof. The author doesn't verify its own work. It goes in the PR's `## Proof` section, naming the commit it covers.
 5. Risky PRs get one more model (see `full-send` step 6); fix real P0/P1 and real P2 bug findings, resolve the rest with a reason.
-6. Confirm `## Proof` and the reviewer’s `Approved-Head: <sha> (<who>)` in `## Review` cover the current head. Once the orchestrator agrees, merge with `gh pr merge <pr> --squash --delete-branch`.
+6. Confirm `## Proof` and the reviewer’s `Approved-Head: <sha> (<who>)` in `## Review` cover the current head. Once the orchestrator agrees, merge with `gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`.
 7. Check the change on prod once deployed, in the browser, signed in. Say what was not checked live.
 
-Don't put `## Review` in examples or lone backticks before the trailer; the check fails closed on them.
 
 ## Principles
 

@@ -105,7 +105,7 @@ to wait for an external check or review.
    or ask); noise doesn't get code. Resolve conflicts in the worktree and renew proof and approval for the new head.
 7. **Merge.** Check that `## Proof` and `## Review` cover the current head, it is
    approved, and GitHub reports it mergeable with required checks satisfied.
-   Once the orchestrator agrees, run `gh pr merge <pr> --squash --delete-branch`.
+   Once the orchestrator agrees, run `gh pr merge <pr> --squash --delete-branch --match-head-commit <approved-sha>`.
    Confirm GitHub reports it merged, then unwatch it.
 8. **Check it live** once deployed, then report: the PR link, the merge commit,
    your proof, what was checked on prod and what wasn't, and each decision you
