@@ -390,11 +390,11 @@ class Watcher:
                 fail_lines.append(f"{label} failed: {name} {link}")
                 self.emit(f"fail:{head}:{name}:{link}", fail_lines[-1])
         watched = {name: c for name, c in checks.items() if bot_name(name) not in ADVISORY_BOTS}
-        # No checks at all counts as done only when the base is known to require none.
-        no_checks_ok = self.required_known and now - self.head_seen_at >= EMPTY_CHECK_GRACE_SECONDS
+        # Until the required checks are known, an unreadable one may not have started: never done.
+        no_checks_ok = now - self.head_seen_at >= EMPTY_CHECK_GRACE_SECONDS
         if not self.required_known:
             self.required = None  # ask again next poll
-        ci_done = (bool(ci_checks) or no_checks_ok) and all(
+        ci_done = self.required_known and (bool(ci_checks) or no_checks_ok) and all(
             bucket(n) != "pending" for n in ci_checks
         )
         all_done = ci_done and all(c["bucket"] != "pending" for c in watched.values())
