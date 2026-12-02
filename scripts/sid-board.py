@@ -68,8 +68,14 @@ def choose_pr(card, prs):
     matches = [p for p in prs if f"pr-{p['number']}" in card.get('tags', []) or
                token(card['key'], ' '.join(p.get(k, '') or '' for k in ('title', 'headRefName'))) or
                body_declares(card['key'], p.get('body') or '')]
-    return max(matches, key=lambda p: (p.get('updatedAt') or p.get('createdAt') or '',
-                                       p['state'] == 'OPEN', -p['number']), default=None)
+    # An open PR older than the newest merged one was superseded; a newer open PR is the live work.
+    merged = max((p['number'] for p in matches if p['state'] == 'MERGED'), default=0)
+    live = [p for p in matches if p['state'] == 'OPEN' and p['number'] > merged]
+    if live:
+        return min(live, key=lambda p: p['number'])
+    if merged:
+        return next(p for p in matches if p['number'] == merged)
+    return max(matches, key=lambda p: (p.get('updatedAt') or p.get('createdAt') or '', -p['number']), default=None)
 
 
 def reconcile(facts, previous, now):

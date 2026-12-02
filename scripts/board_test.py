@@ -217,6 +217,16 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(rows[0]['pr'], 9)
         self.assertEqual(apply(f, actions)['cards'][0]['status'], 'deployment')
 
+    def test_older_merged_pr_does_not_close_newer_open_pr(self):
+        f = facts(card(status='review', tags=['pr-8', 'pr-9']), ts=[])
+        f['repos']['/repo']['prs'] = [
+            pr(state='MERGED', updatedAt='2030-01-03T00:00:00+00:00', mergeCommit={'oid': 'abc'}),
+            pr(number=9),
+        ]
+        actions, _, rows, _ = result(f)
+        self.assertEqual(rows[0]['pr'], 9)
+        self.assertEqual(apply(f, actions)['cards'][0]['status'], 'review')
+
     def test_multiple_explicit_pr_links_survive_until_live(self):
         f = facts(card(tags=['pr-8', 'pr-9']), ts=[])
         f['repos']['/repo']['prs'] = [pr(title='other'), pr(number=9, title='other')]
